@@ -1,11 +1,16 @@
 using System.Linq.Expressions;
 using System.Text.Json.Serialization;
+
+using DotNet.Testcontainers.Builders;
+
 using Elastic.Clients.Elasticsearch;
 using Elastic.Clients.Elasticsearch.Serialization;
-using DotNet.Testcontainers.Builders;
 using Elastic.Transport;
+
 using Microsoft.Extensions.VectorData;
+
 using Testcontainers.Elasticsearch;
+
 using VectorData.ConformanceTests.Support;
 
 namespace Elastic.Elasticsearch.VectorData.ConformanceTests.Support;

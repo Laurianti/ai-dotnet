@@ -7,6 +7,9 @@
     <IsPackable>false</IsPackable>
     <OutputType>Exe</OutputType>
     <RootNamespace>Elastic.Elasticsearch.VectorData.ConformanceTests</RootNamespace>
+    <!-- Test conventions: names with underscores, public test classes with nested fixtures as the conformance tests define them,
+         no ConfigureAwait, and vector stores the tests dispose of. -->
+    <NoWarn>$(NoWarn);CA1707;CA1515;CA1034;CA2007;CA2000</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>

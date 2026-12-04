@@ -1,6 +1,8 @@
 using Elastic.Elasticsearch.VectorData.ConformanceTests.Support;
+
 using VectorData.ConformanceTests;
 using VectorData.ConformanceTests.Support;
+
 using Xunit;
 
 namespace Elastic.Elasticsearch.VectorData.ConformanceTests;

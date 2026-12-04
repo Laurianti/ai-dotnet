@@ -1,9 +1,12 @@
 using Elastic.Elasticsearch.VectorData.ConformanceTests.Support;
+
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.VectorData;
+
 using VectorData.ConformanceTests;
 using VectorData.ConformanceTests.Support;
+
 using Xunit;
 
 namespace Elastic.Elasticsearch.VectorData.ConformanceTests;

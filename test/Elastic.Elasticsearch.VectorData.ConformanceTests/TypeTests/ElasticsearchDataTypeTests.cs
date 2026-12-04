@@ -1,11 +1,11 @@
 using Elastic.Elasticsearch.VectorData.ConformanceTests.Support;
-using VectorData.ConformanceTests;
-using VectorData.ConformanceTests.ModelTests;
+
 using VectorData.ConformanceTests.Support;
 using VectorData.ConformanceTests.TypeTests;
+
 using Xunit;
 
-namespace Elastic.Elasticsearch.VectorData.ConformanceTests;
+namespace Elastic.Elasticsearch.VectorData.ConformanceTests.TypeTests;
 
 public class ElasticsearchDataTypeTests(ElasticsearchDataTypeTests.Fixture fixture)
     : DataTypeTests<string, DataTypeTests<string>.DefaultRecord>(fixture), IClassFixture<ElasticsearchDataTypeTests.Fixture>

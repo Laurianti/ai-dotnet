@@ -1,6 +1,8 @@
 using Elastic.Elasticsearch.VectorData.ConformanceTests.Support;
 using Elastic.Transport;
+
 using Microsoft.Extensions.VectorData;
+
 using Xunit;
 
 namespace Elastic.Elasticsearch.VectorData.ConformanceTests;
@@ -8,6 +10,8 @@ namespace Elastic.Elasticsearch.VectorData.ConformanceTests;
 // Searches the conformance tests do not cover: they never hold more than 10 records in a collection.
 public class ElasticsearchSearchTests(ElasticsearchFixture fixture) : IClassFixture<ElasticsearchFixture>
 {
+    private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
+
     private const int RecordCount = 15;
 
     [Fact]
@@ -15,7 +19,7 @@ public class ElasticsearchSearchTests(ElasticsearchFixture fixture) : IClassFixt
     {
         var collection = await CreateCollectionAsync(nameof(SearchAsync_returns_top_records_above_10));
 
-        var results = await collection.SearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), top: RecordCount).ToListAsync();
+        var results = await collection.SearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), top: RecordCount, cancellationToken: Cancellation).ToListAsync(Cancellation);
 
         Assert.Equal(RecordCount, results.Count);
     }
@@ -25,7 +29,7 @@ public class ElasticsearchSearchTests(ElasticsearchFixture fixture) : IClassFixt
     {
         var collection = await CreateCollectionAsync(nameof(SearchAsync_returns_top_records_after_Skip));
 
-        var results = await collection.SearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), top: 10, new() { Skip = 5 }).ToListAsync();
+        var results = await collection.SearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), top: 10, new() { Skip = 5 }, cancellationToken: Cancellation).ToListAsync(Cancellation);
 
         Assert.Equal(10, results.Count);
         Assert.Equal(Enumerable.Range(6, 10).Select(i => $"r{i}"), results.Select(r => r.Record.Key));
@@ -38,11 +42,11 @@ public class ElasticsearchSearchTests(ElasticsearchFixture fixture) : IClassFixt
     {
         var name = fixture.TestStore.AdjustCollectionName(nameof(SearchAsync_scores_an_existing_dot_product_index));
         var client = ElasticsearchTestStore.Instance.Client;
-        await client.Indices.DeleteAsync(name, r => r.IgnoreUnavailable(true));
+        await client.Indices.DeleteAsync(name, r => r.IgnoreUnavailable(true), Cancellation);
         await client.Transport.RequestAsync<StringResponse>(
             Elastic.Transport.HttpMethod.PUT,
             $"/{name}",
-            PostData.String("""{"mappings":{"properties":{"vector":{"type":"dense_vector","dims":4,"index":true,"similarity":"dot_product","index_options":{"type":"flat"}}}}}"""));
+            PostData.String("""{"mappings":{"properties":{"vector":{"type":"dense_vector","dims":4,"index":true,"similarity":"dot_product","index_options":{"type":"flat"}}}}}"""), Cancellation);
 
         var collection = fixture.TestStore.DefaultVectorStore.GetCollection<string, DotProductRecord>(name);
         await collection.UpsertAsync(
@@ -50,10 +54,10 @@ public class ElasticsearchSearchTests(ElasticsearchFixture fixture) : IClassFixt
             new DotProductRecord { Key = "same", Vector = new float[] { 1, 0, 0, 0 } },
             new DotProductRecord { Key = "orthogonal", Vector = new float[] { 0, 1, 0, 0 } },
             new DotProductRecord { Key = "opposite", Vector = new float[] { -1, 0, 0, 0 } },
-        ]);
-        await client.Indices.RefreshAsync(name);
+        ], Cancellation);
+        await client.Indices.RefreshAsync(name, Cancellation);
 
-        var results = await collection.SearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), top: 3).ToListAsync();
+        var results = await collection.SearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), top: 3, cancellationToken: Cancellation).ToListAsync(Cancellation);
 
         Assert.Equal(["same", "orthogonal", "opposite"], results.Select(r => r.Record.Key));
         Assert.Equal([1d, 0d, -1d], results.Select(r => Math.Round(r.Score!.Value, 2)));
@@ -62,15 +66,15 @@ public class ElasticsearchSearchTests(ElasticsearchFixture fixture) : IClassFixt
     private async Task<VectorStoreCollection<string, Record>> CreateCollectionAsync(string name)
     {
         var collection = fixture.TestStore.DefaultVectorStore.GetCollection<string, Record>(fixture.TestStore.AdjustCollectionName(name));
-        await collection.EnsureCollectionDeletedAsync();
-        await collection.EnsureCollectionExistsAsync();
+        await collection.EnsureCollectionDeletedAsync(Cancellation);
+        await collection.EnsureCollectionExistsAsync(Cancellation);
 
         // The further the record, the lower its similarity to [1, 0, 0, 0].
         var records = Enumerable.Range(1, RecordCount).Select(i => new Record { Key = $"r{i}", Vector = new float[] { 1, i / 10f, 0, 0 } }).ToList();
-        await collection.UpsertAsync(records);
+        await collection.UpsertAsync(records, Cancellation);
 
         // Not WaitForDataAsync: it waits for a search that returns every record, which is what the tests check.
-        await ElasticsearchTestStore.Instance.Client.Indices.RefreshAsync(collection.Name);
+        await ElasticsearchTestStore.Instance.Client.Indices.RefreshAsync(collection.Name, Cancellation);
 
         return collection;
     }
