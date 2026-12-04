@@ -56,6 +56,21 @@ public class ElasticsearchSearchTests(ElasticsearchFixture fixture) : IClassFixt
         Assert.Equal(all.Skip(5).Take(10).Select(r => r.Record.Key), results.Select(r => r.Record.Key));
     }
 
+    // Elasticsearch takes at most 10,000 candidates: the connector says so before the request.
+    [Fact]
+    public async Task SearchAsync_throws_for_top_and_Skip_above_10000()
+    {
+        var collection = await CreateCollectionAsync(nameof(SearchAsync_throws_for_top_and_Skip_above_10000));
+        var hybrid = (IKeywordHybridSearchable<Record>)collection;
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            () => collection.SearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), top: 10_001, cancellationToken: Cancellation).ToListAsync(Cancellation).AsTask());
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            () => collection.SearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), top: 10, new() { Skip = 9_995 }, Cancellation).ToListAsync(Cancellation).AsTask());
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            () => hybrid.HybridSearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), ["foo"], top: 10_001, cancellationToken: Cancellation).ToListAsync(Cancellation).AsTask());
+    }
+
     // An index created with dot_product, as Elastic.SemanticKernel.Connectors.Elasticsearch 0.3.1 did for DotProductSimilarity: the
     // score follows the similarity of the index, not the one the connector would create.
     [Fact]
