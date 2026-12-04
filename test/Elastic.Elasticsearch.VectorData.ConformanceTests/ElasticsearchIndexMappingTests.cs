@@ -40,7 +40,7 @@ public class ElasticsearchIndexMappingTests(ElasticsearchFixture fixture) : ICla
         await collection.EnsureCollectionExistsAsync(Cancellation);
 
         var response = await ElasticsearchTestStore.Instance.Client.Transport.RequestAsync<StringResponse>(
-            Elastic.Transport.HttpMethod.GET, $"/{collection.Name}/_mapping", Cancellation);
+            Transport.HttpMethod.GET, $"/{collection.Name}/_mapping", Cancellation);
 
         Assert.Contains($"\"type\":\"{expectedType}\"", response.Body, StringComparison.Ordinal);
         await collection.EnsureCollectionDeletedAsync(Cancellation);

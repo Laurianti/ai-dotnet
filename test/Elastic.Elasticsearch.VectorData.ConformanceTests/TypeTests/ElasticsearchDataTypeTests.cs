@@ -13,13 +13,13 @@ public class ElasticsearchDataTypeTests(ElasticsearchDataTypeTests.Fixture fixtu
     // A term query on an array field matches any element, not the whole array.
     [Fact]
     public override Task String_array()
-        => this.Test<string[]>(
+        => Test<string[]>(
             "StringArray",
             ["foo", "bar"],
             ["foo", "baz"],
             isFilterable: false);
 
-    public new class Fixture : DataTypeTests<string, DataTypeTests<string>.DefaultRecord>.Fixture
+    public new class Fixture : DataTypeTests<string, DefaultRecord>.Fixture
     {
         public override TestStore TestStore => ElasticsearchTestStore.Instance;
     }

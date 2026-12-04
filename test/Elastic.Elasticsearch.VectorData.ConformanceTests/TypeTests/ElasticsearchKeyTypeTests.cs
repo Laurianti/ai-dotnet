@@ -11,7 +11,7 @@ public class ElasticsearchKeyTypeTests(ElasticsearchKeyTypeTests.Fixture fixture
     : KeyTypeTests(fixture), IClassFixture<ElasticsearchKeyTypeTests.Fixture>
 {
     [Fact]
-    public virtual Task String_key() => this.Test<string>("foo", "bar");
+    public virtual Task String_key() => Test("foo", "bar");
 
     public new class Fixture : KeyTypeTests.Fixture
     {

@@ -30,7 +30,7 @@ public class ElasticsearchEmbeddingGenerationTests(ElasticsearchEmbeddingGenerat
 
         public override Func<IServiceCollection, IServiceCollection>[] DependencyInjectionCollectionRegistrationDelegates =>
         [
-            services => services.AddSingleton(ElasticsearchTestStore.Instance.Client).AddElasticsearchCollection<string, RecordWithAttributes>(this.CollectionName)
+            services => services.AddSingleton(ElasticsearchTestStore.Instance.Client).AddElasticsearchCollection<string, RecordWithAttributes>(CollectionName)
         ];
     }
 
@@ -48,7 +48,7 @@ public class ElasticsearchEmbeddingGenerationTests(ElasticsearchEmbeddingGenerat
 
         public override Func<IServiceCollection, IServiceCollection>[] DependencyInjectionCollectionRegistrationDelegates =>
         [
-            services => services.AddSingleton(ElasticsearchTestStore.Instance.Client).AddElasticsearchCollection<string, RecordWithAttributes>(this.CollectionName)
+            services => services.AddSingleton(ElasticsearchTestStore.Instance.Client).AddElasticsearchCollection<string, RecordWithAttributes>(CollectionName)
         ];
     }
 }

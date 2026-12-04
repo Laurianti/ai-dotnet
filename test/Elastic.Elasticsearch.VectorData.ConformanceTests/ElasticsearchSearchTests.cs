@@ -44,9 +44,9 @@ public class ElasticsearchSearchTests(ElasticsearchFixture fixture) : IClassFixt
         var client = ElasticsearchTestStore.Instance.Client;
         await client.Indices.DeleteAsync(name, r => r.IgnoreUnavailable(true), Cancellation);
         await client.Transport.RequestAsync<StringResponse>(
-            Elastic.Transport.HttpMethod.PUT,
+            Transport.HttpMethod.PUT,
             $"/{name}",
-            PostData.String("""{"mappings":{"properties":{"vector":{"type":"dense_vector","dims":4,"index":true,"similarity":"dot_product","index_options":{"type":"flat"}}}}}"""), Cancellation);
+            PostData.String(/*lang=json,strict*/ """{"mappings":{"properties":{"vector":{"type":"dense_vector","dims":4,"index":true,"similarity":"dot_product","index_options":{"type":"flat"}}}}}"""), Cancellation);
 
         var collection = fixture.TestStore.DefaultVectorStore.GetCollection<string, DotProductRecord>(name);
         await collection.UpsertAsync(
