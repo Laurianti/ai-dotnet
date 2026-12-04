@@ -35,6 +35,27 @@ public class ElasticsearchSearchTests(ElasticsearchFixture fixture) : IClassFixt
         Assert.Equal(Enumerable.Range(6, 10).Select(i => $"r{i}"), results.Select(r => r.Record.Key));
     }
 
+    [Fact]
+    public async Task HybridSearchAsync_returns_top_records_above_10()
+    {
+        var collection = await CreateCollectionAsync(nameof(HybridSearchAsync_returns_top_records_above_10));
+
+        var results = await ((IKeywordHybridSearchable<Record>)collection).HybridSearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), ["foo"], top: RecordCount, cancellationToken: Cancellation).ToListAsync(Cancellation);
+
+        Assert.Equal(RecordCount, results.Select(r => r.Record.Key).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task HybridSearchAsync_returns_top_records_after_Skip()
+    {
+        var collection = await CreateCollectionAsync(nameof(HybridSearchAsync_returns_top_records_after_Skip));
+
+        var all = await ((IKeywordHybridSearchable<Record>)collection).HybridSearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), ["foo"], top: RecordCount, cancellationToken: Cancellation).ToListAsync(Cancellation);
+        var results = await ((IKeywordHybridSearchable<Record>)collection).HybridSearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), ["foo"], top: 10, new() { Skip = 5 }, Cancellation).ToListAsync(Cancellation);
+
+        Assert.Equal(all.Skip(5).Take(10).Select(r => r.Record.Key), results.Select(r => r.Record.Key));
+    }
+
     // An index created with dot_product, as Elastic.SemanticKernel.Connectors.Elasticsearch 0.3.1 did for DotProductSimilarity: the
     // score follows the similarity of the index, not the one the connector would create.
     [Fact]
@@ -70,7 +91,7 @@ public class ElasticsearchSearchTests(ElasticsearchFixture fixture) : IClassFixt
         await collection.EnsureCollectionExistsAsync(Cancellation);
 
         // The further the record, the lower its similarity to [1, 0, 0, 0].
-        var records = Enumerable.Range(1, RecordCount).Select(i => new Record { Key = $"r{i}", Vector = new float[] { 1, i / 10f, 0, 0 } }).ToList();
+        var records = Enumerable.Range(1, RecordCount).Select(i => new Record { Key = $"r{i}", Text = "foo", Vector = new float[] { 1, i / 10f, 0, 0 } }).ToList();
         await collection.UpsertAsync(records, Cancellation);
 
         // Not WaitForDataAsync: it waits for a search that returns every record, which is what the tests check.
@@ -92,6 +113,9 @@ public class ElasticsearchSearchTests(ElasticsearchFixture fixture) : IClassFixt
     {
         [VectorStoreKey]
         public string Key { get; set; } = "";
+
+        [VectorStoreData(IsFullTextIndexed = true)]
+        public string Text { get; set; } = "";
 
         [VectorStoreVector(4, DistanceFunction = DistanceFunction.CosineSimilarity, IndexKind = IndexKind.Hnsw)]
         public ReadOnlyMemory<float> Vector { get; set; }
