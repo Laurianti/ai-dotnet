@@ -119,7 +119,7 @@ internal sealed class ElasticsearchDynamicMapper :
         var dataModel = new Dictionary<string, object?>();
 
         var keyProperty = _model.KeyProperty;
-        keyProperty.SetValueAsObject(dataModel, storageModel.id is null || _keyAsString ? storageModel.id : ElasticsearchKeyMapping.ElasticsearchIdToKey(storageModel.id, keyProperty.Type));
+        keyProperty.SetValueAsObject(dataModel, storageModel.id is null || _keyAsString ? storageModel.id : ElasticsearchKeyMapping.ElasticsearchIdToKey(storageModel.id, keyProperty.Type, exact: true));
 
         foreach (var property in _model.Properties)
         {

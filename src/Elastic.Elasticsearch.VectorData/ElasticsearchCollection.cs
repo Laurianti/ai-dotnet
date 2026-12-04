@@ -145,7 +145,7 @@ public class ElasticsearchCollection<TKey, TRecord> :
 
         _mapper = isDynamic
             ? (new ElasticsearchDynamicMapper(_model, _elasticsearchClient.ElasticsearchClient.ElasticsearchClientSettings, keyAsString: options.SemanticKernelConnectorCompatibility) as IElasticsearchMapper<TRecord, (string? id, JsonObject document)>)!
-            : new ElasticsearchMapper<TKey, TRecord>(_model, _elasticsearchClient.ElasticsearchClient.ElasticsearchClientSettings);
+            : new ElasticsearchMapper<TKey, TRecord>(_model, _elasticsearchClient.ElasticsearchClient.ElasticsearchClientSettings, exactKeys: !options.SemanticKernelConnectorCompatibility);
 
         _collectionMetadata = new()
         {
