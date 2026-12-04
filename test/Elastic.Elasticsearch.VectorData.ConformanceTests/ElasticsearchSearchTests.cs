@@ -71,6 +71,23 @@ public class ElasticsearchSearchTests(ElasticsearchFixture fixture) : IClassFixt
             () => hybrid.HybridSearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), ["foo"], top: 10_001, cancellationToken: Cancellation).ToListAsync(Cancellation).AsTask());
     }
 
+    // The exception names the parameter that goes over the limit, and gives both values.
+    [Fact]
+    public async Task SearchAsync_names_the_parameter_above_10000()
+    {
+        var collection = await CreateCollectionAsync(nameof(SearchAsync_names_the_parameter_above_10000));
+
+        var top = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            () => collection.SearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), top: 10_001, cancellationToken: Cancellation).ToListAsync(Cancellation).AsTask());
+        var skip = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            () => collection.SearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), top: 10, new() { Skip = 9_995 }, Cancellation).ToListAsync(Cancellation).AsTask());
+
+        Assert.Equal("top", top.ParamName);
+        Assert.Equal("options.Skip", skip.ParamName);
+        Assert.Contains("10", skip.Message, StringComparison.Ordinal);
+        Assert.Contains("9995", skip.Message, StringComparison.Ordinal);
+    }
+
     // An index created with dot_product, as Elastic.SemanticKernel.Connectors.Elasticsearch 0.3.1 did for DotProductSimilarity: the
     // score follows the similarity of the index, not the one the connector would create.
     [Fact]
