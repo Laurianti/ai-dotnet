@@ -34,6 +34,22 @@ public class ElasticsearchFilterTranslationTests(ElasticsearchFilterTranslationT
     [MemberData(nameof(NullableComparisons))]
     public Task Nullable_property_compared_with_a_value(string filter) => TestAsync(NullableFilters[filter]);
 
+    // A comparison with the value on the left (ES-FZ-2): 0 <= r.D is r.D >= 0.
+    public static TheoryData<string> ReversedComparisons => [.. ReversedFilters.Keys];
+
+    private static readonly Dictionary<string, Expression<Func<Record, bool>>> ReversedFilters = new()
+    {
+        ["0 <= D"] = r => 0d <= r.D,
+        ["0 < D"] = r => 0d < r.D,
+        ["0 >= D"] = r => 0d >= r.D,
+        ["0 > D"] = r => 0d > r.D,
+        ["-1 < NI"] = r => -1 < r.NI,
+    };
+
+    [Theory]
+    [MemberData(nameof(ReversedComparisons))]
+    public Task Comparison_with_the_value_on_the_left(string filter) => TestAsync(ReversedFilters[filter]);
+
     private static Expression<Func<Record, bool>> CapturedInt()
     {
         var zero = 0;
