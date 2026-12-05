@@ -117,6 +117,26 @@ public class ElasticsearchFilterTranslationTests(ElasticsearchFilterTranslationT
     [MemberData(nameof(NullComparisons))]
     public Task Comparison_with_null(string filter) => TestAsync(NullComparisonFilters[filter]);
 
+    // A date on the whole second (ES-FZ-9): the filter must not take the whole second, nor round the bound of a range to its end.
+    private static readonly DateTimeOffset WholeSecond = new(2024, 6, 1, 10, 0, 0, TimeSpan.Zero);
+    private static readonly DateTime WholeSecondUtc = new(2024, 6, 1, 10, 0, 0, DateTimeKind.Utc);
+
+    public static TheoryData<string> DateComparisons => [.. DateFilters.Keys];
+
+    private static readonly Dictionary<string, Expression<Func<Record, bool>>> DateFilters = new()
+    {
+        ["Dto == whole second"] = r => r.Dto == WholeSecond,
+        ["Dto != whole second"] = r => r.Dto != WholeSecond,
+        ["Dto > whole second"] = r => r.Dto > WholeSecond,
+        ["Dto <= whole second"] = r => r.Dto <= WholeSecond,
+        ["Dt == whole second"] = r => r.Dt == WholeSecondUtc,
+        ["Dt > whole second"] = r => r.Dt > WholeSecondUtc,
+    };
+
+    [Theory]
+    [MemberData(nameof(DateComparisons))]
+    public Task Date_on_the_whole_second(string filter) => TestAsync(DateFilters[filter]);
+
     private static Expression<Func<Record, bool>> CapturedInt()
     {
         var zero = 0;
@@ -151,6 +171,12 @@ public class ElasticsearchFilterTranslationTests(ElasticsearchFilterTranslationT
         [VectorStoreData(IsIndexed = true)]
         public double D { get; set; }
 
+        [VectorStoreData(IsIndexed = true)]
+        public DateTimeOffset Dto { get; set; }
+
+        [VectorStoreData(IsIndexed = true)]
+        public DateTime Dt { get; set; }
+
         [VectorStoreVector(4)]
         public ReadOnlyMemory<float> Vector { get; set; }
     }
@@ -159,10 +185,10 @@ public class ElasticsearchFilterTranslationTests(ElasticsearchFilterTranslationT
     {
         internal static readonly Record[] Records =
         [
-            new() { Key = "k0", NI = 0, ND = 0d, NB = true, D = -0.25, Vector = new float[] { 1, 0, 0, 0 } },
-            new() { Key = "k1", NI = 1, ND = 1d, NB = false, D = 0, Vector = new float[] { 0, 1, 0, 0 } },
-            new() { Key = "k2", NI = -2, ND = -2d, NB = true, D = 0.5, Vector = new float[] { 0, 0, 1, 0 } },
-            new() { Key = "k3", NI = null, ND = null, NB = null, D = 2, Vector = new float[] { 0, 0, 0, 1 } },
+            new() { Key = "k0", Dto = WholeSecond.AddMilliseconds(0), Dt = WholeSecondUtc.AddMilliseconds(0), NI = 0, ND = 0d, NB = true, D = -0.25, Vector = new float[] { 1, 0, 0, 0 } },
+            new() { Key = "k1", Dto = WholeSecond.AddMilliseconds(123), Dt = WholeSecondUtc.AddMilliseconds(123), NI = 1, ND = 1d, NB = false, D = 0, Vector = new float[] { 0, 1, 0, 0 } },
+            new() { Key = "k2", Dto = WholeSecond.AddMilliseconds(1000), Dt = WholeSecondUtc.AddMilliseconds(1000), NI = -2, ND = -2d, NB = true, D = 0.5, Vector = new float[] { 0, 0, 1, 0 } },
+            new() { Key = "k3", Dto = WholeSecond.AddMilliseconds(999), Dt = WholeSecondUtc.AddMilliseconds(999), NI = null, ND = null, NB = null, D = 2, Vector = new float[] { 0, 0, 0, 1 } },
         ];
 
         public VectorStoreCollection<string, Record> Collection { get; private set; } = null!;
