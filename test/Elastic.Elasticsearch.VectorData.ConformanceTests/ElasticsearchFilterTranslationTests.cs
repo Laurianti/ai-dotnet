@@ -1,0 +1,103 @@
+using System.Linq.Expressions;
+
+using Elastic.Elasticsearch.VectorData.ConformanceTests.Support;
+
+using Microsoft.Extensions.VectorData;
+
+using Xunit;
+
+namespace Elastic.Elasticsearch.VectorData.ConformanceTests;
+
+// Filters the conformance tests do not write, found by fuzzing the connector: each filter must return the records C# returns for it.
+public class ElasticsearchFilterTranslationTests(ElasticsearchFilterTranslationTests.Fixture fixture) : IClassFixture<ElasticsearchFilterTranslationTests.Fixture>
+{
+    private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
+
+    // A nullable property compared with a value: C# writes the value as Convert(constant, T?).
+    public static TheoryData<string> NullableComparisons => [.. NullableFilters.Keys];
+
+    private static readonly Dictionary<string, Expression<Func<Record, bool>>> NullableFilters = new()
+    {
+        ["NI == 0"] = r => r.NI == 0,
+        ["0 == NI"] = r => 0 == r.NI,
+        ["NI != 0"] = r => r.NI != 0,
+        ["NI == captured int"] = CapturedInt(),
+        ["NI > -1"] = r => r.NI > -1,
+        ["ND == 0d"] = r => r.ND == 0d,
+        ["NB == true"] = r => r.NB == true,
+        ["int?[] Contains NI"] = r => new int?[] { 0 }.Contains(r.NI),
+        ["double?[] Contains ND"] = r => new double?[] { 0d }.Contains(r.ND),
+        ["bool?[] Contains NB"] = r => new bool?[] { true }.Contains(r.NB),
+    };
+
+    [Theory]
+    [MemberData(nameof(NullableComparisons))]
+    public Task Nullable_property_compared_with_a_value(string filter) => TestAsync(NullableFilters[filter]);
+
+    private static Expression<Func<Record, bool>> CapturedInt()
+    {
+        var zero = 0;
+        return r => r.NI == zero;
+    }
+
+    // The keys of the records the filter returns, against the keys of the records C# returns for it.
+    private async Task TestAsync(Expression<Func<Record, bool>> filter)
+    {
+        var expected = Fixture.Records.Where(filter.Compile()).Select(r => r.Key).Order().ToList();
+
+        var actual = (await fixture.Collection.GetAsync(filter, top: 100, cancellationToken: Cancellation).ToListAsync(Cancellation))
+            .Select(r => r.Key).Order().ToList();
+
+        Assert.Equal(expected, actual);
+    }
+
+    public sealed class Record
+    {
+        [VectorStoreKey]
+        public string Key { get; set; } = "";
+
+        [VectorStoreData(IsIndexed = true)]
+        public int? NI { get; set; }
+
+        [VectorStoreData(IsIndexed = true)]
+        public double? ND { get; set; }
+
+        [VectorStoreData(IsIndexed = true)]
+        public bool? NB { get; set; }
+
+        [VectorStoreData(IsIndexed = true)]
+        public double D { get; set; }
+
+        [VectorStoreVector(4)]
+        public ReadOnlyMemory<float> Vector { get; set; }
+    }
+
+    public sealed class Fixture : IAsyncLifetime
+    {
+        internal static readonly Record[] Records =
+        [
+            new() { Key = "k0", NI = 0, ND = 0d, NB = true, D = -0.25, Vector = new float[] { 1, 0, 0, 0 } },
+            new() { Key = "k1", NI = 1, ND = 1d, NB = false, D = 0, Vector = new float[] { 0, 1, 0, 0 } },
+            new() { Key = "k2", NI = -2, ND = -2d, NB = true, D = 0.5, Vector = new float[] { 0, 0, 1, 0 } },
+            new() { Key = "k3", NI = null, ND = null, NB = null, D = 2, Vector = new float[] { 0, 0, 0, 1 } },
+        ];
+
+        public VectorStoreCollection<string, Record> Collection { get; private set; } = null!;
+
+        public async ValueTask InitializeAsync()
+        {
+            await ElasticsearchTestStore.Instance.ReferenceCountingStartAsync();
+            Collection = ElasticsearchTestStore.Instance.DefaultVectorStore.GetCollection<string, Record>("filtertranslation");
+            await Collection.EnsureCollectionDeletedAsync();
+            await Collection.EnsureCollectionExistsAsync();
+            await Collection.UpsertAsync(Records);
+            await ElasticsearchTestStore.Instance.RefreshAsync(Collection.Name);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            Collection.Dispose();
+            await ElasticsearchTestStore.Instance.ReferenceCountingStopAsync();
+        }
+    }
+}

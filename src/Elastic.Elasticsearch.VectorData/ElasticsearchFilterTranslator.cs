@@ -69,9 +69,9 @@ internal sealed class ElasticsearchFilterTranslator :
 
     private Query TranslateEqual(Expression left, Expression right, bool negated = false)
     {
-        return TryBindProperty(left, out var property) && right is ConstantExpression { Value: var rightConstant }
+        return TryBindProperty(left, out var property) && TryGetConstant(right, out var rightConstant)
             ? GenerateEqual(property.StorageName, rightConstant, negated)
-            : TryBindProperty(right, out property) && left is ConstantExpression { Value: var leftConstant }
+            : TryBindProperty(right, out property) && TryGetConstant(left, out var leftConstant)
                 ? GenerateEqual(property.StorageName, leftConstant, negated)
                 : throw new NotSupportedException("Invalid equality/comparison.");
     }
@@ -89,9 +89,9 @@ internal sealed class ElasticsearchFilterTranslator :
 
     private Query TranslateComparison(BinaryExpression comparison)
     {
-        return TryBindProperty(comparison.Left, out var property) && comparison.Right is ConstantExpression { Value: var rightConstant }
+        return TryBindProperty(comparison.Left, out var property) && TryGetConstant(comparison.Right, out var rightConstant)
             ? GenerateComparison(comparison.NodeType, property.StorageName, rightConstant)
-            : TryBindProperty(comparison.Right, out property) && comparison.Left is ConstantExpression { Value: var leftConstant }
+            : TryBindProperty(comparison.Right, out property) && TryGetConstant(comparison.Left, out var leftConstant)
                 ? GenerateComparison(comparison.NodeType, property.StorageName, leftConstant)
                 : throw new NotSupportedException("Comparison expression not supported by Elasticsearch.");
     }
@@ -162,7 +162,7 @@ internal sealed class ElasticsearchFilterTranslator :
 
         var elements = values switch
         {
-            NewArrayExpression newArray => newArray.Expressions.Select(e => e is ConstantExpression { Value: var value }
+            NewArrayExpression newArray => newArray.Expressions.Select(e => TryGetConstant(e, out var value)
                 ? value
                 : throw new NotSupportedException("Inline array elements must be constants.")),
             ConstantExpression { Value: IEnumerable enumerable and not string } => enumerable.Cast<object?>(),
@@ -179,12 +179,12 @@ internal sealed class ElasticsearchFilterTranslator :
             // Contains over field enumerable.
             case var _ when TryBindProperty(source, out var enumerableProperty):
             {
-                if (item is not ConstantExpression constant)
+                if (!TryGetConstant(item, out var value))
                 {
                     throw new NotSupportedException("Value must be a constant.");
                 }
 
-                return new TermsQuery(enumerableProperty.StorageName, new TermsQueryField([ToFieldValue(constant.Value)]));
+                return new TermsQuery(enumerableProperty.StorageName, new TermsQueryField([ToFieldValue(value)]));
             }
 
             // Contains over inline enumerable.
@@ -194,7 +194,7 @@ internal sealed class ElasticsearchFilterTranslator :
 
                 for (var i = 0; i < newArray.Expressions.Count; i++)
                 {
-                    if (newArray.Expressions[i] is not ConstantExpression { Value: var elementValue })
+                    if (!TryGetConstant(newArray.Expressions[i], out var elementValue))
                     {
                         throw new NotSupportedException("Inline array elements must be constants.");
                     }
@@ -229,6 +229,29 @@ internal sealed class ElasticsearchFilterTranslator :
             }
 
             return new TermsQuery(property.StorageName, new TermsQueryField(values.ToArray()));
+        }
+    }
+
+    /// <summary>
+    /// Gets the value of a constant, also of one converted to its nullable type, as C# writes a value compared with a nullable
+    /// property (<c>r => r.NullableInt == 0</c>) or an element of an array of a nullable type.
+    /// </summary>
+    private static bool TryGetConstant(Expression expression, out object? value)
+    {
+        switch (expression)
+        {
+            case ConstantExpression constant:
+                value = constant.Value;
+                return true;
+
+            case UnaryExpression { NodeType: ExpressionType.Convert, Operand: ConstantExpression constant } convert
+                when Nullable.GetUnderlyingType(convert.Type) == constant.Type:
+                value = constant.Value;
+                return true;
+
+            default:
+                value = null;
+                return false;
         }
     }
 
