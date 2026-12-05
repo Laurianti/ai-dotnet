@@ -238,13 +238,34 @@ internal sealed class ElasticsearchFilterTranslator :
             }
 
             var values = new List<FieldValue>();
+            var containsNull = false;
 
             foreach (var element in elements)
             {
+                if (element is null)
+                {
+                    containsNull = true;
+                    continue;
+                }
+
                 values.Add(ToFieldValue(element));
             }
 
-            return new TermsQuery(property.StorageName, new TermsQueryField(values.ToArray()));
+            if (!containsNull)
+            {
+                return new TermsQuery(property.StorageName, new TermsQueryField(values.ToArray()));
+            }
+
+            // null is the records without the field: a terms query takes no null.
+            Query missing = new BoolQuery { MustNot = [new ExistsQuery(property.StorageName)] };
+
+            return values.Count == 0
+                ? missing
+                : new BoolQuery
+                {
+                    Should = [new TermsQuery(property.StorageName, new TermsQueryField(values.ToArray())), missing],
+                    MinimumShouldMatch = 1
+                };
         }
     }
 

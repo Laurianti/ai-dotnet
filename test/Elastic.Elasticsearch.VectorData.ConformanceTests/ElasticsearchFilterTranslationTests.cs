@@ -50,6 +50,27 @@ public class ElasticsearchFilterTranslationTests(ElasticsearchFilterTranslationT
     [MemberData(nameof(ReversedComparisons))]
     public Task Comparison_with_the_value_on_the_left(string filter) => TestAsync(ReversedFilters[filter]);
 
+    // null in the values of a Contains (ES-FZ-5): the records where the property is null.
+    public static TheoryData<string> ContainsNull => [.. ContainsNullFilters.Keys];
+
+    private static readonly Dictionary<string, Expression<Func<Record, bool>>> ContainsNullFilters = new()
+    {
+        ["int?[] { null } Contains NI"] = r => new int?[] { null }.Contains(r.NI),
+        ["int?[] { null, 0 } Contains NI"] = r => new int?[] { null, 0 }.Contains(r.NI),
+        ["captured int?[] { null, 1 } Contains NI"] = CapturedArrayWithNull(),
+        ["!int?[] { null } Contains NI"] = r => !new int?[] { null }.Contains(r.NI),
+    };
+
+    [Theory]
+    [MemberData(nameof(ContainsNull))]
+    public Task Contains_with_null(string filter) => TestAsync(ContainsNullFilters[filter]);
+
+    private static Expression<Func<Record, bool>> CapturedArrayWithNull()
+    {
+        int?[] values = [null, 1];
+        return r => values.Contains(r.NI);
+    }
+
     private static Expression<Func<Record, bool>> CapturedInt()
     {
         var zero = 0;
