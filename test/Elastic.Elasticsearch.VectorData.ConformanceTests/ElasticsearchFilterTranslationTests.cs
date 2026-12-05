@@ -98,6 +98,25 @@ public class ElasticsearchFilterTranslationTests(ElasticsearchFilterTranslationT
         Assert.Equal(expected, actual);
     }
 
+    // <, <=, > and >= with null (ES-FZ-8): in C# always false, so no record; the negation, every record.
+    public static TheoryData<string> NullComparisons => [.. NullComparisonFilters.Keys];
+
+    private static readonly Dictionary<string, Expression<Func<Record, bool>>> NullComparisonFilters = NullComparisonFiltersOf(null);
+
+    private static Dictionary<string, Expression<Func<Record, bool>>> NullComparisonFiltersOf(int? none) => new()
+    {
+        ["NI < null"] = r => r.NI < none,
+        ["NI <= null"] = r => r.NI <= none,
+        ["NI > null"] = r => r.NI > none,
+        ["NI >= null"] = r => r.NI >= none,
+        ["null < NI"] = r => none < r.NI,
+        ["!(NI < null)"] = r => !(r.NI < none),
+    };
+
+    [Theory]
+    [MemberData(nameof(NullComparisons))]
+    public Task Comparison_with_null(string filter) => TestAsync(NullComparisonFilters[filter]);
+
     private static Expression<Func<Record, bool>> CapturedInt()
     {
         var zero = 0;

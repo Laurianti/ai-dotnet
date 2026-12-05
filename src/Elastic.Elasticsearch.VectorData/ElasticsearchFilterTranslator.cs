@@ -114,6 +114,12 @@ internal sealed class ElasticsearchFilterTranslator :
 
     private static Query GenerateComparison(ExpressionType nodeType, string propertyStorageName, object? value)
     {
+        // A comparison with null is false in C#: no record. A range without bounds would match every record with the field.
+        if (value is null)
+        {
+            return new BoolQuery { MustNot = [new MatchAllQuery()] };
+        }
+
         return nodeType switch
         {
             ExpressionType.GreaterThan => new UntypedRangeQuery(propertyStorageName) { Gt = value },
