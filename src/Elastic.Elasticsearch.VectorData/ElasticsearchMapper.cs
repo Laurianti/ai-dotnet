@@ -33,14 +33,19 @@ internal sealed class ElasticsearchMapper<TKey, TRecord> :
     /// </summary>
     private readonly IElasticsearchClientSettings _elasticsearchClientSettings;
 
+    /// <summary>Whether to take only the document ids the connector writes for a key.</summary>
+    private readonly bool _exactKeys;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="ElasticsearchDynamicMapper" /> class.
     /// </summary>
     /// <param name="model">A model representing a record in a vector store collection.</param>
     /// <param name="elasticsearchClientSettings">The Elasticsearch client settings to use.</param>
+    /// <param name="exactKeys">Whether to take only the document ids the connector writes for a key, instead of parsing them as 0.3.1 did.</param>
     public ElasticsearchMapper(
         CollectionModel model,
-        IElasticsearchClientSettings elasticsearchClientSettings)
+        IElasticsearchClientSettings elasticsearchClientSettings,
+        bool exactKeys = true)
     {
         Verify.NotNull(model);
         Verify.NotNull(elasticsearchClientSettings);
@@ -48,6 +53,7 @@ internal sealed class ElasticsearchMapper<TKey, TRecord> :
         // Assign.
         _model = model;
         _elasticsearchClientSettings = elasticsearchClientSettings;
+        _exactKeys = exactKeys;
     }
 
     /// <inheritdoc />
@@ -107,7 +113,7 @@ internal sealed class ElasticsearchMapper<TKey, TRecord> :
         // In Elasticsearch, the key aka. id is stored outside the document payload.
 
         var keyProperty = _model.KeyProperty;
-        dataModel.Add(keyProperty.StorageName, JsonValue.Create(ElasticsearchKeyMapping.ElasticsearchIdToKey<TKey>(storageModel.id)));
+        dataModel.Add(keyProperty.StorageName, JsonValue.Create(ElasticsearchKeyMapping.ElasticsearchIdToKey<TKey>(storageModel.id, _exactKeys)));
 
         // Update vector properties.
 

@@ -15,6 +15,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using Elastic.Clients.Elasticsearch;
+using Elastic.Clients.Elasticsearch.Mapping;
 using Elastic.Clients.Elasticsearch.QueryDsl;
 using Elastic.Transport;
 
@@ -56,6 +57,16 @@ public class ElasticsearchCollection<TKey, TRecord> :
     private readonly IElasticsearchMapper<TRecord, (string? id, JsonObject document)> _mapper;
 
     private readonly Fields _vectorFields;
+
+    /// <summary>Whether the collection behaves as Elastic.SemanticKernel.Connectors.Elasticsearch 0.3.1.</summary>
+    private readonly bool _semanticKernelConnectorCompatibility;
+
+    /// <summary>
+    /// The similarity of each vector field in the index, read at the first search: an index created before can have another one.
+    /// <see cref="EnsureCollectionExistsAsync"/> and <see cref="EnsureCollectionDeletedAsync"/> forget it; an index that another
+    /// process recreates with another similarity needs one of them, or a new collection object.
+    /// </summary>
+    private Task<IReadOnlyDictionary<string, DenseVectorSimilarity?>>? _indexSimilarities;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ElasticsearchCollection{TKey,TRecord}" /> class.
@@ -133,8 +144,8 @@ public class ElasticsearchCollection<TKey, TRecord> :
         var isDynamic = (typeof(TRecord) == typeof(Dictionary<string, object?>));
 
         _mapper = isDynamic
-            ? (new ElasticsearchDynamicMapper(_model, _elasticsearchClient.ElasticsearchClient.ElasticsearchClientSettings) as IElasticsearchMapper<TRecord, (string? id, JsonObject document)>)!
-            : new ElasticsearchMapper<TKey, TRecord>(_model, _elasticsearchClient.ElasticsearchClient.ElasticsearchClientSettings);
+            ? (new ElasticsearchDynamicMapper(_model, _elasticsearchClient.ElasticsearchClient.ElasticsearchClientSettings, keyAsString: options.SemanticKernelConnectorCompatibility) as IElasticsearchMapper<TRecord, (string? id, JsonObject document)>)!
+            : new ElasticsearchMapper<TKey, TRecord>(_model, _elasticsearchClient.ElasticsearchClient.ElasticsearchClientSettings, exactKeys: !options.SemanticKernelConnectorCompatibility);
 
         _collectionMetadata = new()
         {
@@ -143,6 +154,7 @@ public class ElasticsearchCollection<TKey, TRecord> :
         };
 
         _vectorFields = Fields.FromFields(_model.VectorProperties.Select(x => new Field(x.StorageName)).ToArray());
+        _semanticKernelConnectorCompatibility = options.SemanticKernelConnectorCompatibility;
     }
 
     /// <inheritdoc />
@@ -166,13 +178,16 @@ public class ElasticsearchCollection<TKey, TRecord> :
     /// <inheritdoc />
     public override async Task EnsureCollectionExistsAsync(CancellationToken cancellationToken = default)
     {
+        // The next search reads the similarities of the index again, also of an index another process recreated.
+        _indexSimilarities = null;
+
         // Don't even try to create if the collection already exists.
         if (await CollectionExistsAsync(cancellationToken).ConfigureAwait(false))
         {
             return;
         }
 
-        var propertyMappings = ElasticsearchCollectionCreateMapping.BuildPropertyMappings(_model);
+        var propertyMappings = ElasticsearchCollectionCreateMapping.BuildPropertyMappings(_model, _semanticKernelConnectorCompatibility);
 
         await RunOperationAsync(
             "indices.create",
@@ -183,6 +198,9 @@ public class ElasticsearchCollection<TKey, TRecord> :
     /// <inheritdoc />
     public override async Task EnsureCollectionDeletedAsync(CancellationToken cancellationToken = default)
     {
+        // Also when the index is already gone: another process can create it again with another similarity.
+        _indexSimilarities = null;
+
         try
         {
             await RunOperationAsync(
@@ -254,8 +272,9 @@ public class ElasticsearchCollection<TKey, TRecord> :
         Verify.NotLessThan(top, 1);
 
         options ??= new();
+        Verify.NotLessThan(options.Skip, 0);
 
-        var translatedFilter = new ElasticsearchFilterTranslator().Translate(filter, _model);
+        var translatedFilter = new ElasticsearchFilterTranslator(_elasticsearchClient.ElasticsearchClient.ElasticsearchClientSettings).Translate(filter, _model);
         var orderByValues = options.OrderBy?.Invoke(new()).Values;
 
         List<SortOptions>? sort = null;
@@ -398,9 +417,10 @@ public class ElasticsearchCollection<TKey, TRecord> :
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         Verify.NotNull(searchValue);
+        Verify.NotLessThan(top, 1);
 
         options ??= DefaultVectorSearchOptions;
-        ThrowIfScoreThresholdSet(options.ScoreThreshold);
+        Verify.NotLessThan(options.Skip, 0);
 
         if (options.IncludeVectors && _model.EmbeddingGenerationRequired)
         {
@@ -412,7 +432,7 @@ public class ElasticsearchCollection<TKey, TRecord> :
 
         // Build filter queries.
 
-        var filter = new ElasticsearchFilterTranslator().Translate(options.Filter, _model);
+        var filter = new ElasticsearchFilterTranslator(_elasticsearchClient.ElasticsearchClient.ElasticsearchClientSettings).Translate(options.Filter, _model);
 
         // Build search query.
 
@@ -420,8 +440,8 @@ public class ElasticsearchCollection<TKey, TRecord> :
         {
             QueryVector = searchVector,
             Filter = filter is null ? null : [filter],
-            K = 10,
-            NumCandidates = 20
+            K = GetK(top, options.Skip),
+            NumCandidates = GetNumCandidates(top, options.Skip)
         };
 
         // TODO: factors
@@ -442,7 +462,20 @@ public class ElasticsearchCollection<TKey, TRecord> :
 
         // Map to date model.
 
-        var mappedResults = hits.Select(x => new VectorSearchResult<TRecord>(_mapper.MapFromStorageToDataModel((x.Id, x.Source!), options.IncludeVectors), x.Score));
+        // The value of the distance function from the similarity of the index, or the Elasticsearch _score as 0.3.1 returned it.
+        var similarity = _semanticKernelConnectorCompatibility
+            ? default
+            : await GetIndexSimilarityAsync(vectorProperty).ConfigureAwait(false);
+        if (!_semanticKernelConnectorCompatibility)
+        {
+            ElasticsearchCollectionCreateMapping.EnsureDistanceFunctionScoresSimilarity(Name, vectorProperty, similarity);
+        }
+        var mappedResults = hits
+            .Select(x => (Hit: x, Score: _semanticKernelConnectorCompatibility
+                ? x.Score
+                : ElasticsearchCollectionCreateMapping.GetDistanceFunctionScore(vectorProperty, similarity, x.Score)))
+            .Where(x => options.ScoreThreshold is not { } threshold || MeetsScoreThreshold(vectorProperty, x.Score, threshold))
+            .Select(x => new VectorSearchResult<TRecord>(_mapper.MapFromStorageToDataModel((x.Hit.Id, x.Hit.Source!), options.IncludeVectors), x.Score));
 
         foreach (var result in mappedResults)
         {
@@ -465,6 +498,7 @@ public class ElasticsearchCollection<TKey, TRecord> :
         // Resolve options.
 
         options ??= DefaultKeywordVectorizedHybridSearchOptions;
+        Verify.NotLessThan(options.Skip, 0);
         ThrowIfScoreThresholdSet(options.ScoreThreshold);
 
         var vectorProperty = _model.GetVectorPropertyOrSingle<TRecord>(new() { VectorProperty = options.VectorProperty });
@@ -473,11 +507,11 @@ public class ElasticsearchCollection<TKey, TRecord> :
 
         // Build filter queries.
 
-        var filter = new ElasticsearchFilterTranslator().Translate(options.Filter, _model);
+        var filter = new ElasticsearchFilterTranslator(_elasticsearchClient.ElasticsearchClient.ElasticsearchClientSettings).Translate(options.Filter, _model);
 
         // Build search query.
 
-        var knn = new KnnRetriever(field: vectorProperty.StorageName, k: 10, numCandidates: 20)
+        var knn = new KnnRetriever(field: vectorProperty.StorageName, k: GetK(top, options.Skip), numCandidates: GetNumCandidates(top, options.Skip))
         {
             QueryVector = searchVector,
             Filter = filter is null ? null : [filter]
@@ -505,6 +539,7 @@ public class ElasticsearchCollection<TKey, TRecord> :
                     options.IncludeVectors ? null : _vectorFields,
                     options.Skip,
                     top,
+                    GetK(top, options.Skip),
                     cancellationToken: cancellationToken))
             .ConfigureAwait(false);
 
@@ -518,6 +553,105 @@ public class ElasticsearchCollection<TKey, TRecord> :
         }
     }
 
+    // The similarity the index has for a vector property, which sets how the _score of a hit follows from it: an index created
+    // by an earlier version, or by hand, can have another one than the connector creates now. The read is shared by the searches of
+    // the collection, so no search cancels it.
+    private async Task<DenseVectorSimilarity> GetIndexSimilarityAsync(VectorPropertyModel vectorProperty)
+    {
+        var read = _indexSimilarities ??= ReadIndexSimilaritiesAsync();
+
+        IReadOnlyDictionary<string, DenseVectorSimilarity?> similarities;
+        try
+        {
+            similarities = await read.ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            // Read it again next time, unless another search or EnsureCollectionExistsAsync already replaced the read.
+            _ = Interlocked.CompareExchange(ref _indexSimilarities, null, read);
+
+            if (e is not VectorStoreException)
+            {
+                throw;
+            }
+
+            // Score by the distance function of the property for this search.
+            similarities = NoSimilarities;
+        }
+
+        // DotProductSimilarity is the one function whose similarity changed between versions: without the mapping the score
+        // cannot be told right from wrong.
+        if (ReferenceEquals(similarities, UnreadableSimilarities) && vectorProperty.DistanceFunction == DistanceFunction.DotProductSimilarity)
+        {
+            throw new InvalidOperationException(
+                $"The client cannot read the mapping of the index '{Name}', which needs the privilege view_index_metadata, so the " +
+                $"similarity of '{vectorProperty.StorageName}' is unknown. For DotProductSimilarity the similarity decides the score: an " +
+                "index created by Elastic.SemanticKernel.Connectors.Elasticsearch 0.3.1 has dot_product, and an index created by this " +
+                "version has max_inner_product, which would score right but cannot be checked. Grant view_index_metadata on the index, " +
+                "or set SemanticKernelConnectorCompatibility to get the Elasticsearch _score, as 0.3.1 returned it.");
+        }
+
+        // Elasticsearch takes cosine where the mapping sets no similarity.
+        return similarities.TryGetValue(vectorProperty.StorageName, out var similarity)
+            ? similarity ?? DenseVectorSimilarity.Cosine
+            : ElasticsearchCollectionCreateMapping.GetSimilarityFunction(vectorProperty, _semanticKernelConnectorCompatibility);
+    }
+
+    // The candidates Elasticsearch takes for a kNN search, and so the most nearest neighbors it finds.
+    private const int MaxCandidates = 10_000;
+
+    private static readonly IReadOnlyDictionary<string, DenseVectorSimilarity?> NoSimilarities = new Dictionary<string, DenseVectorSimilarity?>();
+
+    // The mapping could not be read for lack of privilege.
+    private static readonly IReadOnlyDictionary<string, DenseVectorSimilarity?> UnreadableSimilarities = new Dictionary<string, DenseVectorSimilarity?>();
+
+    private async Task<IReadOnlyDictionary<string, DenseVectorSimilarity?>> ReadIndexSimilaritiesAsync()
+    {
+        try
+        {
+            return await RunOperationAsync(
+                    "indices.get_mapping",
+                    () => _elasticsearchClient.GetVectorSimilaritiesAsync(Name, CancellationToken.None))
+                .ConfigureAwait(false);
+        }
+        catch (VectorStoreException e) when (e.InnerException is TransportException { ApiCallDetails.HttpStatusCode: 401 or 403 })
+        {
+            // A key without the privilege view_index_metadata, such as one with read only, cannot read the mapping: the collection
+            // scores by the distance function of the property, as for an index the connector created.
+            return UnreadableSimilarities;
+        }
+    }
+
+    // The nearest neighbors a kNN search finds: enough for the records the caller skips and takes, and at least 10.
+    private static int GetK(int top, int skip, [CallerArgumentExpression(nameof(skip))] string skipName = "")
+    {
+        if ((long)top + skip > MaxCandidates)
+        {
+            // top when it is over the limit alone, Skip when it brings the sum over.
+            var message = $"top {top} + Skip {skip} is {(long)top + skip}, and Elasticsearch finds at most {MaxCandidates} nearest neighbors.";
+            throw top > MaxCandidates
+                ? new ArgumentOutOfRangeException(nameof(top), top, message)
+                : new ArgumentOutOfRangeException(skipName, skip, message);
+        }
+
+        return Math.Max(10, top + skip);
+    }
+
+    // The candidates on each shard: twice the neighbors, at least 20, and no more than Elasticsearch takes.
+    private static int GetNumCandidates(int top, int skip, [CallerArgumentExpression(nameof(skip))] string skipName = "")
+        => Math.Min(MaxCandidates, Math.Max(20, 2 * GetK(top, skip, skipName)));
+
+    // A threshold keeps the records whose score is at least it for a similarity or the Elasticsearch _score, and at most it for a
+    // distance. The hits come from the best, so the records it keeps are the best ones of the search.
+    private bool MeetsScoreThreshold(VectorPropertyModel vectorProperty, double? score, double threshold)
+        => score is { } s && (_semanticKernelConnectorCompatibility ? s >= threshold : vectorProperty.DistanceFunction switch
+        {
+            DistanceFunction.CosineDistance or DistanceFunction.EuclideanDistance or DistanceFunction.EuclideanSquaredDistance
+                or DistanceFunction.NegativeDotProductSimilarity => s <= threshold,
+            _ => s >= threshold
+        });
+
+    // A hybrid search scores with reciprocal rank fusion, not with the distance function: a threshold can't be compared with it.
     private static void ThrowIfScoreThresholdSet(double? scoreThreshold)
     {
         if (scoreThreshold is not null)
