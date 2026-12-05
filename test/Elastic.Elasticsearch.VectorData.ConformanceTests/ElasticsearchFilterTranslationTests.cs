@@ -71,6 +71,33 @@ public class ElasticsearchFilterTranslationTests(ElasticsearchFilterTranslationT
         return r => values.Contains(r.NI);
     }
 
+    // A filter on the key (ES-FZ-6): the key of a document is its _id.
+    public static TheoryData<string> KeyComparisons => [.. KeyFilters.Keys];
+
+    private static readonly Dictionary<string, Expression<Func<Record, bool>>> KeyFilters = new()
+    {
+        ["Key == k3"] = r => r.Key == "k3",
+        ["Key != k3"] = r => r.Key != "k3",
+        ["string[] Contains Key"] = r => new[] { "k1", "k2" }.Contains(r.Key),
+        ["Key == k3 && D > 0"] = r => r.Key == "k3" && r.D > 0,
+    };
+
+    [Theory]
+    [MemberData(nameof(KeyComparisons))]
+    public Task Key_compared_with_a_value(string filter) => TestAsync(KeyFilters[filter]);
+
+    [Theory]
+    [MemberData(nameof(KeyComparisons))]
+    public async Task Key_compared_with_a_value_in_a_search(string filter)
+    {
+        var expected = Fixture.Records.Where(KeyFilters[filter].Compile()).Select(r => r.Key).Order().ToList();
+
+        var actual = (await fixture.Collection.SearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), top: 10, new() { Filter = KeyFilters[filter] }, Cancellation)
+            .ToListAsync(Cancellation)).Select(r => r.Record.Key).Order().ToList();
+
+        Assert.Equal(expected, actual);
+    }
+
     private static Expression<Func<Record, bool>> CapturedInt()
     {
         var zero = 0;

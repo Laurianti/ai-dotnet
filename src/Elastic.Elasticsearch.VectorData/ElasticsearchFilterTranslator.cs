@@ -54,7 +54,7 @@ internal sealed class ElasticsearchFilterTranslator :
             UnaryExpression { NodeType: ExpressionType.Not } not => TranslateNot(not.Operand),
 
             // Special handling for bool constant as the filter expression (r => r.Bool)
-            { } when node.Type == typeof(bool) && TryBindProperty(node, out var property) => GenerateEqual(property.StorageName, value: true),
+            { } when node.Type == typeof(bool) && TryBindProperty(node, out var property) => GenerateEqual(property, value: true),
 
             // r => true: every record.
             ConstantExpression { Value: true } => new MatchAllQuery(),
@@ -70,17 +70,17 @@ internal sealed class ElasticsearchFilterTranslator :
     private Query TranslateEqual(Expression left, Expression right, bool negated = false)
     {
         return TryBindProperty(left, out var property) && TryGetConstant(right, out var rightConstant)
-            ? GenerateEqual(property.StorageName, rightConstant, negated)
+            ? GenerateEqual(property, rightConstant, negated)
             : TryBindProperty(right, out property) && TryGetConstant(left, out var leftConstant)
-                ? GenerateEqual(property.StorageName, leftConstant, negated)
+                ? GenerateEqual(property, leftConstant, negated)
                 : throw new NotSupportedException("Invalid equality/comparison.");
     }
 
-    private Query GenerateEqual(string propertyStorageName, object? value, bool negated = false)
+    private Query GenerateEqual(PropertyModel property, object? value, bool negated = false)
     {
         Query coreQuery = value is null
-            ? new BoolQuery { MustNot = [ new ExistsQuery(propertyStorageName) ] }
-            : new TermQuery(propertyStorageName, ToFieldValue(value));
+            ? new BoolQuery { MustNot = [ new ExistsQuery(FieldName(property)) ] }
+            : new TermQuery(FieldName(property), ToFieldValue(property, value));
 
         return negated
             ? new BoolQuery { MustNot = [coreQuery] }
@@ -91,7 +91,7 @@ internal sealed class ElasticsearchFilterTranslator :
     {
         if (TryBindProperty(comparison.Left, out var property) && TryGetConstant(comparison.Right, out var rightConstant))
         {
-            return GenerateComparison(comparison.NodeType, property.StorageName, rightConstant);
+            return GenerateComparison(comparison.NodeType, RangeFieldName(property), rightConstant);
         }
 
         // The value on the left: 0 <= r.Number is r.Number >= 0.
@@ -106,7 +106,7 @@ internal sealed class ElasticsearchFilterTranslator :
                 _ => throw new InvalidOperationException("Unreachable")
             };
 
-            return GenerateComparison(mirrored, property.StorageName, leftConstant);
+            return GenerateComparison(mirrored, RangeFieldName(property), leftConstant);
         }
 
         throw new NotSupportedException("Comparison expression not supported by Elasticsearch.");
@@ -248,26 +248,40 @@ internal sealed class ElasticsearchFilterTranslator :
                     continue;
                 }
 
-                values.Add(ToFieldValue(element));
+                values.Add(ToFieldValue(property, element));
             }
 
             if (!containsNull)
             {
-                return new TermsQuery(property.StorageName, new TermsQueryField(values.ToArray()));
+                return new TermsQuery(FieldName(property), new TermsQueryField(values.ToArray()));
             }
 
             // null is the records without the field: a terms query takes no null.
-            Query missing = new BoolQuery { MustNot = [new ExistsQuery(property.StorageName)] };
+            Query missing = new BoolQuery { MustNot = [new ExistsQuery(FieldName(property))] };
 
             return values.Count == 0
                 ? missing
                 : new BoolQuery
                 {
-                    Should = [new TermsQuery(property.StorageName, new TermsQueryField(values.ToArray())), missing],
+                    Should = [new TermsQuery(FieldName(property), new TermsQueryField(values.ToArray())), missing],
                     MinimumShouldMatch = 1
                 };
         }
     }
+
+    // The key of a record is the _id of its document: the document has no field for it.
+    private static string FieldName(PropertyModel property) => property is KeyPropertyModel ? "_id" : property.StorageName;
+
+    private static string RangeFieldName(PropertyModel property)
+        => property is KeyPropertyModel
+            ? throw new NotSupportedException("Elasticsearch does not compare the key, the _id of a document, by range; use == or Contains.")
+            : property.StorageName;
+
+    // The value of the key is the id the connector writes for it.
+    private FieldValue ToFieldValue(PropertyModel property, object? value)
+        => property is KeyPropertyModel && value is not null
+            ? FieldValue.String(ElasticsearchKeyMapping.KeyToElasticsearchId(value))
+            : ToFieldValue(value);
 
     /// <summary>
     /// Gets the value of a constant, also of one converted to its nullable type, as C# writes a value compared with a nullable
