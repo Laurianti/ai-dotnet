@@ -18,10 +18,10 @@ internal sealed class CountingElasticsearchClient(ElasticsearchClient client, bo
     public int Searches => Volatile.Read(ref _searches);
 
     public override Task<IReadOnlyCollection<Hit<JsonObject>>> SearchAsync(
-        IndexName indexName, Query query, ICollection<SortOptions>? sort, Fields? sourceExcludes, int? from, int? size, CancellationToken cancellationToken = default)
+        IndexName indexName, Query query, ICollection<SortOptions>? sort, Fields? sourceExcludes, ICollection<FieldAndFormat>? fields, int? from, int? size, CancellationToken cancellationToken = default)
     {
         Interlocked.Increment(ref _searches);
-        return base.SearchAsync(indexName, query, sort, sourceExcludes, from, size, cancellationToken);
+        return base.SearchAsync(indexName, query, sort, sourceExcludes, fields, from, size, cancellationToken);
     }
 
     public override Task<IReadOnlyCollection<Hit<JsonObject>>> HybridSearchAsync(

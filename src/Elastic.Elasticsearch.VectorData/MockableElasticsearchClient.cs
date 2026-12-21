@@ -299,6 +299,7 @@ internal class MockableElasticsearchClient :
     /// <param name="query"></param>
     /// <param name="sort"></param>
     /// <param name="sourceExcludes"></param>
+    /// <param name="fields"></param>
     /// <param name="from"></param>
     /// <param name="size"></param>
     /// <param name="cancellationToken"></param>
@@ -309,6 +310,7 @@ internal class MockableElasticsearchClient :
         Query query,
         ICollection<SortOptions>? sort,
         Fields? sourceExcludes,
+        ICollection<FieldAndFormat>? fields,
         int? from,
         int? size,
         CancellationToken cancellationToken = default)
@@ -323,6 +325,7 @@ internal class MockableElasticsearchClient :
                     Query = query,
                     Sort = sort,
                     SourceExcludes = sourceExcludes,
+                    Fields = fields,
                     From = from,
                     Size = size,
                     RequestConfiguration = CustomUserAgentRequestConfiguration

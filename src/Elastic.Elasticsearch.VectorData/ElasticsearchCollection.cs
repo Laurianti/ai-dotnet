@@ -10,6 +10,7 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -288,6 +289,7 @@ public class ElasticsearchCollection<TKey, TRecord> :
                     query,
                     sort,
                     options.IncludeVectors ? null : _vectorFields,
+                    null,
                     options.Skip,
                     top,
                     cancellationToken: cancellationToken))
@@ -438,7 +440,7 @@ public class ElasticsearchCollection<TKey, TRecord> :
         };
 
         // The float _score loses a distance close to the query: a threshold compares the value of the function computed from the
-        // vector of each hit, which the search gets for it.
+        // vector of each hit, which the search asks for in fields.
         var exactScores = options.ScoreThreshold is not null;
 
         // Execute search query.
@@ -449,7 +451,8 @@ public class ElasticsearchCollection<TKey, TRecord> :
                     Name,
                     knnQuery,
                     null,
-                    options.IncludeVectors || exactScores ? null : _vectorFields,
+                    options.IncludeVectors ? null : _vectorFields,
+                    exactScores ? [new FieldAndFormat(vectorProperty.StorageName)] : null,
                     options.Skip,
                     top,
                     cancellationToken: cancellationToken))
@@ -570,13 +573,15 @@ public class ElasticsearchCollection<TKey, TRecord> :
     private static int GetNumCandidates(int top, int skip, [CallerArgumentExpression(nameof(skip))] string skipName = "")
         => Math.Min(MaxCandidates, Math.Max(20, 2 * GetK(top, skip, skipName)));
 
-    // The vector of a hit as the document stores it, which a threshold compares the query with. The values are read as the floats
-    // the vector holds, as the query is: the double of the text of a float is not the float.
+    // The vector of a hit, which a threshold compares the query with. The search asks for it in fields, which hold it also where
+    // _source does not: Elasticsearch 9.5 leaves the vectors of an index the connector creates out of _source. The values are
+    // read as the floats the vector holds, as the query is: the double of the text of a float is not the float.
     private double[] StoredVector(Hit<JsonObject> hit, VectorPropertyModel vectorProperty)
-        => hit.Source?[vectorProperty.StorageName] is JsonArray vector && vector.All(value => value is JsonValue)
-            ? vector.Select(value => (double)value!.GetValue<float>()).ToArray()
+        => hit.Fields is { } fields && fields.TryGetValue(vectorProperty.StorageName, out var value)
+            && value is JsonElement { ValueKind: JsonValueKind.Array } vector && vector.EnumerateArray().All(x => x.ValueKind is JsonValueKind.Number)
+            ? vector.EnumerateArray().Select(x => (double)x.GetSingle()).ToArray()
             : throw new InvalidOperationException(
-                $"The record '{hit.Id}' of '{Name}' has no vector '{vectorProperty.StorageName}' of numbers in its source, which a score " +
+                $"The record '{hit.Id}' of '{Name}' has no vector '{vectorProperty.StorageName}' of numbers in its fields, which a score " +
                 "threshold compares with the query: the float score of Elasticsearch loses the distances close to the query.");
 
     // A hybrid search scores with reciprocal rank fusion, not with the distance function: a threshold can't be compared with it.
