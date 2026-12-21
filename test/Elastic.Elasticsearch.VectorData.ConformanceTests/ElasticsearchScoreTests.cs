@@ -219,9 +219,41 @@ public class ElasticsearchScoreTests(ElasticsearchFixture fixture) : IClassFixtu
         var client = new CountingElasticsearchClient(ElasticsearchTestStore.Instance.Client);
         using var counted = new ElasticsearchCollection<string, TieRecord>(() => client, name);
 
-        var results = await counted.SearchAsync(Vector(4, 1, 0), top: 1, new() { ScoreThreshold = 10 }, Cancellation).ToListAsync(Cancellation);
+        var first = await counted.SearchAsync(Vector(4, 1, 0), top: 1, new() { ScoreThreshold = 10 }, Cancellation).ToListAsync(Cancellation);
+        var searchesForOne = client.Searches;
+        var ten = await counted.SearchAsync(Vector(4, 1, 0), top: 10, new() { ScoreThreshold = 10 }, Cancellation).ToListAsync(Cancellation);
 
-        Assert.Equal(["r0"], results.Select(r => r.Record.Key));
+        Assert.Equal(["r0"], first.Select(r => r.Record.Key));
+        Assert.Equal(1, searchesForOne);
+        Assert.Equal(Enumerable.Range(0, 10).Select(i => $"r{i}"), ten.Select(r => r.Record.Key));
+        Assert.Equal(2, client.Searches);
+    }
+
+    // At the limit of 10,000 neighbors, with hits that a client writes without Elasticsearch: without records of the same score at
+    // the end of the window the search returns it, and with them it throws, since a record left out with that score can be nearer.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_threshold_at_the_limit_throws_only_for_records_of_the_same_score(bool sameScore)
+    {
+        var client = new SyntheticSearchClient(ElasticsearchTestStore.Instance.Client, "vector", i => sameScore
+            ? ($"r{i}", 1d, new float[] { 1, 0.0001f, 0, 0 })
+            : ($"r{i}", 1d / (1 + (i * 0.001 * i * 0.001)), new float[] { 1, i * 0.001f, 0, 0 }));
+        using var collection = new ElasticsearchCollection<string, TieRecord>(() => client, "threshold_limit");
+
+        Task<List<VectorSearchResult<TieRecord>>> SearchAsync()
+            => collection.SearchAsync(Vector(4, 1, 0), top: 10_000, new() { ScoreThreshold = 100 }, Cancellation).ToListAsync(Cancellation).AsTask();
+
+        if (sameScore)
+        {
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(SearchAsync);
+            Assert.Contains("shares its score", exception.Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(Enumerable.Range(0, 10_000).Select(i => $"r{i}"), (await SearchAsync()).Select(r => r.Record.Key));
+        }
+
         Assert.Equal(1, client.Searches);
     }
 

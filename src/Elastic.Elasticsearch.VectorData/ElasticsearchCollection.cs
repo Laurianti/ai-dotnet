@@ -505,7 +505,10 @@ public class ElasticsearchCollection<TKey, TRecord> :
     {
         var query = queryVector as IReadOnlyList<float> ?? [.. queryVector];
         var needed = options.Skip + top;
-        for (var window = k; ; window = Math.Min(MaxCandidates, 2 * window))
+
+        // One neighbor more than the records the caller skips and takes, so that without records of the same _score the last _score
+        // of the window comes after the results, and one request finds them.
+        for (var window = Math.Min(MaxCandidates, Math.Max(k, needed + 1)); ; window = Math.Min(MaxCandidates, 2 * window))
         {
             knnQuery.K = window;
             knnQuery.NumCandidates = GetNumCandidates(window, 0);
@@ -524,11 +527,20 @@ public class ElasticsearchCollection<TKey, TRecord> :
                 return kept.Skip(options.Skip).Take(top).Select(x => (x.Hit, (double?)x.Score));
             }
 
+            // At the limit of Elasticsearch the search cannot ask for more. Records of the same _score at the end of the window can
+            // leave out a nearer one: the search throws. Without them, it returns the window, as Elasticsearch finds it.
             if (window == MaxCandidates)
             {
-                throw new InvalidOperationException(
-                    $"More than {MaxCandidates} records of '{Name}' have the same score as the last of the nearest neighbors that a search " +
-                    "with a threshold can take, so the search cannot tell which of them are the nearest.");
+                var lastScore = hits.Min(x => x.Score);
+                if (hits.Count(x => x.Score == lastScore) > 1)
+                {
+                    throw new InvalidOperationException(
+                        $"The last of the {MaxCandidates} nearest neighbors that a search of '{Name}' with a threshold can take shares its " +
+                        "score with other records, and a record left out with that score can be nearer: the search cannot tell which " +
+                        "records are the nearest. A lower top or Skip leaves room to tell them.");
+                }
+
+                return kept.Skip(options.Skip).Take(top).Select(x => (x.Hit, (double?)x.Score));
             }
         }
     }
