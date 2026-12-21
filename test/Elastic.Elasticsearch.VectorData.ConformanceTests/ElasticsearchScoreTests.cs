@@ -140,6 +140,28 @@ public class ElasticsearchScoreTests(ElasticsearchFixture fixture) : IClassFixtu
         Assert.Equal(0d, kept[0].Score);
     }
 
+    // Two records that Elasticsearch gives the same float score: the search with a threshold computes the values of the distance
+    // function before it skips and takes, so the record of the query comes first on every page.
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(2, 0)]
+    [InlineData(1, 1)]
+    public async Task A_threshold_pages_the_records_in_the_order_of_the_distance_function(int top, int skip)
+    {
+        var collection = fixture.TestStore.DefaultVectorStore.GetDynamicCollection(
+            fixture.TestStore.AdjustCollectionName("threshold_pages"), Definition(DistanceFunction.EuclideanDistance, IndexKind.Flat, dimensions: 4));
+        await collection.EnsureCollectionDeletedAsync(Cancellation);
+        await collection.EnsureCollectionExistsAsync(Cancellation);
+        await collection.UpsertAsync(new Dictionary<string, object?> { ["Key"] = "near", ["Vector"] = Vector(4, 1, 0.0001f) }, Cancellation);
+        await ElasticsearchTestStore.Instance.RefreshAsync(collection.Name);
+        await collection.UpsertAsync(new Dictionary<string, object?> { ["Key"] = "same", ["Vector"] = Vector(4, 1, 0) }, Cancellation);
+        await ElasticsearchTestStore.Instance.RefreshAsync(collection.Name);
+
+        var page = await collection.SearchAsync(Vector(4, 1, 0), top, new() { ScoreThreshold = 0.001, Skip = skip }, Cancellation).ToListAsync(Cancellation);
+
+        Assert.Equal(new[] { "same", "near" }.Skip(skip).Take(top), page.Select(r => r.Record["Key"]));
+    }
+
     private const string MaxInnerProduct = "max_inner_product";
 
     // A vector of the dimensions whose first two values are the ones given, and the rest 0.

@@ -440,7 +440,8 @@ public class ElasticsearchCollection<TKey, TRecord> :
         };
 
         // The float _score loses a distance close to the query: a threshold compares the value of the function computed from the
-        // vector of each hit, which the search asks for in fields.
+        // vector of each hit, which the search asks for in fields. Two hits of the same _score can be in either order, so the
+        // search gets all k neighbors, orders them by the value of the function, and skips and takes from them.
         var exactScores = options.ScoreThreshold is not null;
 
         // Execute search query.
@@ -453,8 +454,8 @@ public class ElasticsearchCollection<TKey, TRecord> :
                     null,
                     options.IncludeVectors ? null : _vectorFields,
                     exactScores ? [new FieldAndFormat(vectorProperty.StorageName)] : null,
-                    options.Skip,
-                    top,
+                    exactScores ? 0 : options.Skip,
+                    exactScores ? k : top,
                     cancellationToken: cancellationToken))
             .ConfigureAwait(false);
 
@@ -468,6 +469,8 @@ public class ElasticsearchCollection<TKey, TRecord> :
         // A threshold keeps the records whose value is at least it for a similarity, and at most it for a distance.
         var mappedResults = scored
             .Where(x => options.ScoreThreshold is not { } threshold || (x.Score is { } score && function.MeetsThreshold(score, threshold)))
+            .Skip(exactScores ? options.Skip : 0)
+            .Take(top)
             .Select(x => new VectorSearchResult<TRecord>(MapFromStorageToDataModel("search", (x.Hit.Id, x.Hit.Source!), options.IncludeVectors), x.Score));
 
         foreach (var result in mappedResults)
