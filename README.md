@@ -92,9 +92,10 @@ against Elasticsearch 8.19, an `EuclideanDistance` below about 0.0002, a `Euclid
 `CosineDistance` below about 0.0000001 comes back as 0, and a similarity that close to 1 as 1. With `ScoreThreshold`,
 the search gets the vector of every hit, compares the threshold with the value of the distance function computed from
 it, and returns that value as the score. Elasticsearch computes the similarity in float, with an error that grows with the
-dimensions, so its order of the nearest neighbors can differ from the order of these values: where a record that the
-neighbors leave out can be among the results within that error, the search asks again with twice the neighbors, up to
-10,000, and throws `InvalidOperationException` past them. For the dot product functions the error grows with the length of
+dimensions, and for cosine does not normalize a vector whose squared length is within 0.001 of 1, so its order of the
+nearest neighbors can differ from the order of these values: where a record that the neighbors leave out can be among
+the results within that error, the search asks again with twice the neighbors, up to 10,000, and throws
+`InvalidOperationException` past them. For the dot product functions the error grows with the length of
 the vectors, which the search does not know for the records it has not read, so `ScoreThreshold` throws
 `NotSupportedException` with them.
 

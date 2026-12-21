@@ -131,8 +131,9 @@ internal sealed class ElasticsearchDistanceFunction
     /// <see langword="null" /> where the precision of the <c>_score</c> gives no bound. Elasticsearch computes the similarity of
     /// an index of floats as a sum of products in float over the dimensions, which can be off by up to about the dimensions times
     /// 2^-24 of the sum of the absolute values of its terms, and then the <c>_score</c> from it in float. For l2_norm the terms are
-    /// squares, so the error is relative to the distance; for cosine the vectors have unit length, so it is at most about the
-    /// dimensions times 2^-24. For max_inner_product it grows with the length of the vector of the record, which the search does
+    /// squares, so the error is relative to the distance; for cosine the vectors have about unit length, so it is at most about
+    /// the dimensions times 2^-24, and Elasticsearch leaves a vector whose squared length is within 0.001 of 1 as it is, which
+    /// makes its cosine off by up to about 0.001 of it. For max_inner_product it grows with the length of the vector of the record, which the search does
     /// not know for a record it has not got.
     /// </summary>
     /// <param name="score">The <c>_score</c>.</param>
@@ -149,12 +150,22 @@ internal sealed class ElasticsearchDistanceFunction
         double? value = Similarity switch
         {
             DenseVectorSimilarity.L2Norm => upper >= 1 ? 0 : ((1 / upper) - 1) / (1 + sumError),
-            DenseVectorSimilarity.Cosine or DenseVectorSimilarity.DotProduct => Math.Min(1, (2 * upper) - 1 + sumError + (4 * unit)),
+            DenseVectorSimilarity.Cosine or DenseVectorSimilarity.DotProduct => Math.Min(1, CosineAtMost((2 * upper) - 1 + (sumError * MaxUnitLength) + (4 * unit))),
             _ => null
         };
 
         return value is { } v ? _fromSimilarityValue(v) : null;
     }
+
+    // Elasticsearch takes a vector whose squared length is within 0.001 of 1 for a unit vector and does not normalize it, for the
+    // record and for the query: its cosine is the dot product of the two, which the product of their lengths, from 0.999 to 1.001,
+    // divides from the cosine. A dot product is at most the cosine times the greater product, and the cosine at most the dot
+    // product over the smaller one.
+    private const double MinUnitLength = 0.999;
+    private const double MaxUnitLength = 1.001;
+
+    private static double CosineAtMost(double dotProduct)
+        => dotProduct >= 0 ? dotProduct / MinUnitLength : dotProduct / MaxUnitLength;
 
     /// <summary>
     /// Sorts values of the function from the best: the lowest for a distance, and the highest for a similarity.

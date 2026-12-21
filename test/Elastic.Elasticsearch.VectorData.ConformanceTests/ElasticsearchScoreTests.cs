@@ -313,6 +313,30 @@ public class ElasticsearchScoreTests(ElasticsearchFixture fixture) : IClassFixtu
         Assert.Equal(withinError ? 3 : 1, client.Searches);
     }
 
+    // Elasticsearch does not normalize a vector whose squared length is within 0.001 of 1: the record of the cosine 1, a little
+    // shorter than a unit vector, scores below ten records of the cosine 0.99995. The search with a threshold finds it first.
+    [Theory]
+    [InlineData(1, 0.9)]
+    [InlineData(11, 0.9)]
+    [InlineData(1, 0.99999)]
+    [InlineData(11, 0.99999)]
+    public async Task A_threshold_finds_the_nearest_by_cosine_among_vectors_that_Elasticsearch_does_not_normalize(int top, double threshold)
+    {
+        var name = fixture.TestStore.AdjustCollectionName($"threshold_unit_{top}_{(threshold > 0.9999 ? "strict" : "loose")}");
+        var collection = fixture.TestStore.DefaultVectorStore.GetCollection<string, CosineRecord>(name);
+        await collection.EnsureCollectionDeletedAsync(Cancellation);
+        await collection.EnsureCollectionExistsAsync(Cancellation);
+        await collection.UpsertAsync(
+            Enumerable.Range(0, 10).Select(i => new CosineRecord { Key = $"other{i}", Vector = new float[] { 0.9998f, 0.01f, 0, 0 } }).ToList(), Cancellation);
+        await collection.UpsertAsync(new CosineRecord { Key = "same", Vector = new float[] { 0.9996f, 0, 0, 0 } }, Cancellation);
+        await ElasticsearchTestStore.Instance.RefreshAsync(name);
+
+        var results = await collection.SearchAsync(Vector(4, 1, 0), top, new() { ScoreThreshold = threshold }, Cancellation).ToListAsync(Cancellation);
+
+        Assert.Equal("same", results[0].Record.Key);
+        Assert.Equal(threshold > 0.9999 ? 1 : Math.Min(top, 11), results.Count);
+    }
+
     public sealed class CosineRecord
     {
         [VectorStoreKey]
