@@ -364,6 +364,17 @@ internal sealed class ElasticsearchFilterTranslator :
                 break;
             }
 
+            // A local date steps in UTC and goes back to local time: the next millisecond of the last one of summer time is an hour
+            // of local time back, which comes again, not the next hour.
+            case DateTime { Kind: DateTimeKind.Local } local:
+            {
+                var utc = local.ToUniversalTime();
+                var toNext = TimeSpan.TicksPerMillisecond - (utc.Ticks % TimeSpan.TicksPerMillisecond);
+                millisecond = utc.AddTicks(toNext - TimeSpan.TicksPerMillisecond).ToLocalTime();
+                next = DateTime.MaxValue.Ticks - utc.Ticks < toNext ? millisecond : utc.AddTicks(toNext).ToLocalTime();
+                break;
+            }
+
             case DateTime dateTime:
             {
                 var toNext = TimeSpan.TicksPerMillisecond - (dateTime.Ticks % TimeSpan.TicksPerMillisecond);

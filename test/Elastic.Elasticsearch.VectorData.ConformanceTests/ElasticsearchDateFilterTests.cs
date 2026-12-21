@@ -73,6 +73,31 @@ public class ElasticsearchDateFilterTests(ElasticsearchFixture fixture) : IClass
         }
     }
 
+    // The last millisecond of summer time in a zone that turns the clock back: the next millisecond of a local date is the next
+    // instant, an hour of local time back, so an equality does not take the hour that comes again. It runs where the local zone
+    // repeats that hour.
+    [Fact]
+    public async Task A_local_date_at_the_end_of_summer_time_finds_its_millisecond_only()
+    {
+        var lastOfSummer = new DateTime(2024, 10, 27, 0, 59, 59, 999, DateTimeKind.Utc);
+        var local = lastOfSummer.ToLocalTime();
+        Assert.SkipUnless(TimeZoneInfo.Local.IsAmbiguousTime(lastOfSummer.AddMinutes(30)), "The local zone does not repeat the hour after this date.");
+
+        var collection = fixture.TestStore.DefaultVectorStore.GetCollection<string, Record>("datefilters_summer");
+        await collection.EnsureCollectionDeletedAsync(Cancellation);
+        await collection.EnsureCollectionExistsAsync(Cancellation);
+        await collection.UpsertAsync(
+        [
+            new() { Key = "last", Dto = lastOfSummer, Dt = lastOfSummer, Vector = new float[] { 1, 0, 0, 0 } },
+            new() { Key = "again", Dto = lastOfSummer.AddMinutes(30), Dt = lastOfSummer.AddMinutes(30), Vector = new float[] { 0, 1, 0, 0 } },
+        ], Cancellation);
+        await ElasticsearchTestStore.Instance.RefreshAsync(collection.Name);
+
+        var keys = (await collection.GetAsync(r => r.Dt == local, top: 10, cancellationToken: Cancellation).ToListAsync(Cancellation)).Select(r => r.Key);
+
+        Assert.Equal(["last"], keys);
+    }
+
     private async Task<VectorStoreCollection<string, Record>> CreateCollectionAsync()
     {
         var collection = fixture.TestStore.DefaultVectorStore.GetCollection<string, Record>("datefilters");
