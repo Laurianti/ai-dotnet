@@ -199,6 +199,10 @@ internal class MockableElasticsearchClient :
         ThrowOnError(response);
     }
 
+    // Without excludes the caller reads the whole source, vectors too: Elasticsearch 9.5 leaves the vectors out of the source
+    // of a read unless the request includes them.
+    private static readonly Fields WholeSource = Fields.FromString("*");
+
     public virtual async Task<(string id, JsonObject document)?> GetDocumentAsync(
         IndexName indexName,
         Id id,
@@ -213,6 +217,7 @@ internal class MockableElasticsearchClient :
                 new GetRequest(indexName, id)
                 {
                     SourceExcludes = sourceExcludes,
+                    SourceIncludes = sourceExcludes is null ? WholeSource : null,
                     RequestConfiguration = CustomUserAgentRequestConfiguration
                 },
                 cancellationToken)
@@ -325,6 +330,7 @@ internal class MockableElasticsearchClient :
                     Query = query,
                     Sort = sort,
                     SourceExcludes = sourceExcludes,
+                    SourceIncludes = sourceExcludes is null ? WholeSource : null,
                     Fields = fields,
                     From = from,
                     Size = size,
@@ -378,6 +384,7 @@ internal class MockableElasticsearchClient :
                         RankWindowSize = rankWindowSize
                     },
                     SourceExcludes = sourceExcludes,
+                    SourceIncludes = sourceExcludes is null ? WholeSource : null,
                     From = from,
                     Size = size,
                     RequestConfiguration = CustomUserAgentRequestConfiguration
