@@ -501,12 +501,13 @@ public class ElasticsearchCollection<TKey, TRecord> :
         var searchVector = GetSearchVector(searchValue, vectorProperty);
         var textDataProperty = _model.GetFullTextDataPropertyOrSingle(options.AdditionalProperty);
 
+        var k = GetHybridWindow(top, options.Skip);
+        var numCandidates = GetNumCandidates(k, 0);
+
         // Build filter queries.
 
         var translator = new ElasticsearchFilterTranslator(_elasticsearchClient.ElasticsearchClient.ElasticsearchClientSettings);
         var filter = translator.Translate(options.Filter, _model);
-        var k = GetK(top, options.Skip);
-        var numCandidates = GetNumCandidates(top, options.Skip);
 
         var queryVector = await searchVector(cancellationToken).ConfigureAwait(false);
 
@@ -552,6 +553,25 @@ public class ElasticsearchCollection<TKey, TRecord> :
         {
             yield return result;
         }
+    }
+
+    // The results a hybrid search ranks on every page: the nearest neighbors of the vector, and the rank window of the fusion.
+    private const int HybridWindow = 100;
+
+    // The window of a hybrid search. Reciprocal rank fusion pages consistently only with the same window on every page, so the
+    // window is fixed, and the records the caller skips and takes stay inside it.
+    private static int GetHybridWindow(int top, int skip, [CallerArgumentExpression(nameof(skip))] string skipName = "")
+    {
+        if ((long)top + skip > HybridWindow)
+        {
+            var message = $"top {top} + Skip {skip} is {(long)top + skip}, and a hybrid search ranks the first {HybridWindow} results, " +
+                "the same on every page so that the pages hold each result once.";
+            throw top > HybridWindow
+                ? new ArgumentOutOfRangeException(nameof(top), top, message)
+                : new ArgumentOutOfRangeException(skipName, skip, message);
+        }
+
+        return HybridWindow;
     }
 
     // The candidates Elasticsearch takes for a kNN search, and so the most nearest neighbors it finds.

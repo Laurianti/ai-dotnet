@@ -90,7 +90,8 @@ public class ElasticsearchSearchTests(ElasticsearchFixture fixture) : IClassFixt
             () => hybrid.HybridSearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), ["foo"], top: 10_001, cancellationToken: Cancellation).ToListAsync(Cancellation).AsTask());
     }
 
-    // The limit takes 10,000 itself: top of 10,000, or top and Skip that add up to it, search.
+    // The limit takes 10,000 itself: top of 10,000, or top and Skip that add up to it, search. The window of 100 of a hybrid
+    // search takes 100 itself too.
     [Fact]
     public async Task Searches_take_top_and_Skip_that_add_up_to_10000()
     {
@@ -99,8 +100,8 @@ public class ElasticsearchSearchTests(ElasticsearchFixture fixture) : IClassFixt
 
         var all = await collection.SearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), top: 10_000, cancellationToken: Cancellation).ToListAsync(Cancellation);
         var skipped = await collection.SearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), top: 10, new() { Skip = 9_990 }, Cancellation).ToListAsync(Cancellation);
-        var hybridAll = await hybrid.HybridSearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), ["foo"], top: 10_000, cancellationToken: Cancellation).ToListAsync(Cancellation);
-        var hybridSkipped = await hybrid.HybridSearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), ["foo"], top: 10, new() { Skip = 9_990 }, Cancellation).ToListAsync(Cancellation);
+        var hybridAll = await hybrid.HybridSearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), ["foo"], top: 100, cancellationToken: Cancellation).ToListAsync(Cancellation);
+        var hybridSkipped = await hybrid.HybridSearchAsync(new ReadOnlyMemory<float>([1, 0, 0, 0]), ["foo"], top: 10, new() { Skip = 90 }, Cancellation).ToListAsync(Cancellation);
 
         Assert.Equal((RecordCount, 0), (all.Count, skipped.Count));
         Assert.Equal((RecordCount, 0), (hybridAll.Count, hybridSkipped.Count));

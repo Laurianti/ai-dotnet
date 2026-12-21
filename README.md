@@ -93,6 +93,9 @@ against Elasticsearch 8.19, an `EuclideanDistance` below about 0.0002, a `Euclid
 the search gets the vector of every hit, compares the threshold with the value of the distance function computed from
 it, and returns that value as the score.
 
+`HybridSearchAsync` ranks the first 100 results with reciprocal rank fusion, the same window on every page, so that the
+pages hold each result once: `top` + `Skip` above 100 throws `ArgumentOutOfRangeException`.
+
 In a filter, dates compare as instants and to the millisecond, as a date field keeps them: a `DateTime` with the kind
 `Unspecified` counts as UTC, one with the kind `Local` converts with its offset, and the ticks below a millisecond do
 not count. `string.Contains` on a full-text property is not supported in a filter; `HybridSearchAsync` searches the
