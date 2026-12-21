@@ -23,8 +23,11 @@ internal sealed class ElasticsearchTestStore : TestStore
 {
     private const ushort HttpPort = 9200;
 
-    // The image of every Elasticsearch container of the tests.
-    public const string Image = "docker.elastic.co/elasticsearch/elasticsearch:8.19.26";
+    // The image of every Elasticsearch container of the tests: 8.19.26, or the one ELASTICSEARCH_IMAGE names, as
+    // docker.elastic.co/elasticsearch/elasticsearch:9.5.7, whose index leaves the vectors out of _source.
+    public static string Image { get; } = Environment.GetEnvironmentVariable("ELASTICSEARCH_IMAGE") is { Length: > 0 } image
+        ? image
+        : "docker.elastic.co/elasticsearch/elasticsearch:8.19.26";
 
     public static ElasticsearchTestStore Instance { get; } = new();
 
