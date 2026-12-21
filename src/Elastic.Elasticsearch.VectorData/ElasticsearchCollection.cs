@@ -570,10 +570,11 @@ public class ElasticsearchCollection<TKey, TRecord> :
     private static int GetNumCandidates(int top, int skip, [CallerArgumentExpression(nameof(skip))] string skipName = "")
         => Math.Min(MaxCandidates, Math.Max(20, 2 * GetK(top, skip, skipName)));
 
-    // The vector of a hit as the document stores it, which a threshold compares the query with.
+    // The vector of a hit as the document stores it, which a threshold compares the query with. The values are read as the floats
+    // the vector holds, as the query is: the double of the text of a float is not the float.
     private double[] StoredVector(Hit<JsonObject> hit, VectorPropertyModel vectorProperty)
         => hit.Source?[vectorProperty.StorageName] is JsonArray vector && vector.All(value => value is JsonValue)
-            ? vector.Select(value => value!.GetValue<double>()).ToArray()
+            ? vector.Select(value => (double)value!.GetValue<float>()).ToArray()
             : throw new InvalidOperationException(
                 $"The record '{hit.Id}' of '{Name}' has no vector '{vectorProperty.StorageName}' of numbers in its source, which a score " +
                 "threshold compares with the query: the float score of Elasticsearch loses the distances close to the query.");

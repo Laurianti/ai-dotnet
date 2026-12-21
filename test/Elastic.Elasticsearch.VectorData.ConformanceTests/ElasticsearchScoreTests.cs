@@ -122,6 +122,24 @@ public class ElasticsearchScoreTests(ElasticsearchFixture fixture) : IClassFixtu
         Assert.Equal(0.6d, Math.Round(result.Score!.Value, 2));
     }
 
+    // The stored vector is read as the floats the document holds: a threshold of 0 keeps the record whose vector is the query.
+    [Fact]
+    public async Task A_threshold_of_zero_keeps_the_record_whose_vector_is_the_query()
+    {
+        var query = new float[] { 0.1f, 0.2f, 0.3f, 0.4f };
+        var collection = fixture.TestStore.DefaultVectorStore.GetDynamicCollection(
+            fixture.TestStore.AdjustCollectionName("threshold_zero"), Definition(DistanceFunction.EuclideanDistance, IndexKind.Flat, dimensions: 4));
+        await collection.EnsureCollectionDeletedAsync(Cancellation);
+        await collection.EnsureCollectionExistsAsync(Cancellation);
+        await collection.UpsertAsync(new Dictionary<string, object?> { ["Key"] = "same", ["Vector"] = new ReadOnlyMemory<float>(query) }, Cancellation);
+        await ElasticsearchTestStore.Instance.RefreshAsync(collection.Name);
+
+        var kept = await collection.SearchAsync(new ReadOnlyMemory<float>(query), top: 1, new() { ScoreThreshold = 0 }, Cancellation).ToListAsync(Cancellation);
+
+        Assert.Equal(["same"], kept.Select(r => r.Record["Key"]));
+        Assert.Equal(0d, kept[0].Score);
+    }
+
     private const string MaxInnerProduct = "max_inner_product";
 
     // A vector of the dimensions whose first two values are the ones given, and the rest 0.
