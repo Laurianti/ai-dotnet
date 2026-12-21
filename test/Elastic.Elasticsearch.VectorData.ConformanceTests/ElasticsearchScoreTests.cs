@@ -337,10 +337,11 @@ public class ElasticsearchScoreTests(ElasticsearchFixture fixture) : IClassFixtu
         Assert.Equal(threshold > 0.9999 ? 1 : Math.Min(top, 11), results.Count);
     }
 
-    // The same with negative cosines: ten records a little shorter than a unit vector, whose dot product with the query is above
-    // their cosine, and one a little longer, the nearest by cosine, whose dot product is below it and which Elasticsearch scores
-    // last. A negative dot product is at most the cosine over the greater product of the lengths: the search widens the window
-    // and finds the longer record first.
+    // The same with negative cosines, where a vector longer than a unit vector has a dot product below its cosine: ten records of
+    // the squared length 1.0001 at the cosine -0.5001, and one of 1.0009 at -0.5, the nearest by cosine, whose dot product is the
+    // lowest, so that Elasticsearch scores it last. For a negative dot product the cosine of a record left out is at most the dot
+    // product over the greater product of the lengths: the search widens the window and finds the nearest first. Without that
+    // bound, or with the smaller product in its place, the bound is below the cosine of the ten, and the search stops before it.
     [Fact]
     public async Task A_threshold_finds_the_nearest_by_a_negative_cosine_among_vectors_that_Elasticsearch_does_not_normalize()
     {
@@ -349,13 +350,13 @@ public class ElasticsearchScoreTests(ElasticsearchFixture fixture) : IClassFixtu
         await collection.EnsureCollectionDeletedAsync(Cancellation);
         await collection.EnsureCollectionExistsAsync(Cancellation);
         await collection.UpsertAsync(
-            Enumerable.Range(0, 10).Select(i => new CosineRecord { Key = $"short{i}", Vector = WithLength(-0.5001, 0.9991) }).ToList(), Cancellation);
-        await collection.UpsertAsync(new CosineRecord { Key = "long", Vector = WithLength(-0.5, 1.0009) }, Cancellation);
+            Enumerable.Range(0, 10).Select(i => new CosineRecord { Key = $"other{i}", Vector = WithLength(-0.5001, 1.0001) }).ToList(), Cancellation);
+        await collection.UpsertAsync(new CosineRecord { Key = "nearest", Vector = WithLength(-0.5, 1.0009) }, Cancellation);
         await ElasticsearchTestStore.Instance.RefreshAsync(name);
 
         var results = await collection.SearchAsync(Vector(4, 1, 0), top: 1, new() { ScoreThreshold = -1 }, Cancellation).ToListAsync(Cancellation);
 
-        Assert.Equal(["long"], results.Select(r => r.Record.Key));
+        Assert.Equal(["nearest"], results.Select(r => r.Record.Key));
 
         // A vector at the cosine from the first unit vector, with the squared length.
         static ReadOnlyMemory<float> WithLength(double cosine, double squaredLength)
