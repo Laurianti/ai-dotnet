@@ -162,6 +162,78 @@ public class ElasticsearchScoreTests(ElasticsearchFixture fixture) : IClassFixtu
         Assert.Equal(new[] { "same", "near" }.Skip(skip).Take(top), page.Select(r => r.Record["Key"]));
     }
 
+    // More records of the same float score than the nearest neighbors of the first request: the search asks again with a wider
+    // window, so the record of the query comes first, and two pages hold every record once.
+    [Fact]
+    public async Task A_threshold_widens_the_window_past_records_of_the_same_score()
+    {
+        var collection = fixture.TestStore.DefaultVectorStore.GetDynamicCollection(
+            fixture.TestStore.AdjustCollectionName("threshold_ties"), Definition(DistanceFunction.EuclideanDistance, IndexKind.Flat, dimensions: 4));
+        await collection.EnsureCollectionDeletedAsync(Cancellation);
+        await collection.EnsureCollectionExistsAsync(Cancellation);
+        await collection.UpsertAsync(
+            Enumerable.Range(0, 10).Select(i => new Dictionary<string, object?> { ["Key"] = $"near{i}", ["Vector"] = Vector(4, 1, 0.0001f) }).ToList(), Cancellation);
+        await ElasticsearchTestStore.Instance.RefreshAsync(collection.Name);
+        await collection.UpsertAsync(new Dictionary<string, object?> { ["Key"] = "same", ["Vector"] = Vector(4, 1, 0) }, Cancellation);
+        await ElasticsearchTestStore.Instance.RefreshAsync(collection.Name);
+
+        var first = await collection.SearchAsync(Vector(4, 1, 0), top: 1, new() { ScoreThreshold = 0 }, Cancellation).ToListAsync(Cancellation);
+        var pages = new List<string>();
+        foreach (var skip in new[] { 0, 10 })
+        {
+            pages.AddRange((await collection.SearchAsync(Vector(4, 1, 0), top: 10, new() { ScoreThreshold = 0.001, Skip = skip }, Cancellation).ToListAsync(Cancellation))
+                .Select(r => (string)r.Record["Key"]!));
+        }
+
+        Assert.Equal(["same"], first.Select(r => r.Record["Key"]));
+        Assert.Equal("same", pages[0]);
+        Assert.Equal(11, pages.Distinct().Count());
+        Assert.Equal(11, pages.Count);
+
+        // The search asks again once where the 11 records of the same score fill the 10 neighbors of the first request, and asks
+        // once where its window holds them all.
+        var client = new CountingElasticsearchClient(ElasticsearchTestStore.Instance.Client);
+        using var counted = new ElasticsearchCollection<string, TieRecord>(() => client, collection.Name);
+
+        var widened = await counted.SearchAsync(Vector(4, 1, 0), top: 1, new() { ScoreThreshold = 0 }, Cancellation).ToListAsync(Cancellation);
+        var searchesToWiden = client.Searches;
+        var whole = await counted.SearchAsync(Vector(4, 1, 0), top: 20, new() { ScoreThreshold = 0.001 }, Cancellation).ToListAsync(Cancellation);
+
+        Assert.Equal(["same"], widened.Select(r => r.Record.Key));
+        Assert.Equal(2, searchesToWiden);
+        Assert.Equal(11, whole.Count);
+        Assert.Equal(3, client.Searches);
+    }
+
+    // Without records of the same score at the end of the window, a search with a threshold sends one request, also where the
+    // window is full.
+    [Fact]
+    public async Task A_threshold_asks_once_without_records_of_the_same_score_at_the_end_of_the_window()
+    {
+        var name = fixture.TestStore.AdjustCollectionName("threshold_once");
+        var store = fixture.TestStore.DefaultVectorStore.GetCollection<string, TieRecord>(name);
+        await store.EnsureCollectionDeletedAsync(Cancellation);
+        await store.EnsureCollectionExistsAsync(Cancellation);
+        await store.UpsertAsync(Enumerable.Range(0, 12).Select(i => new TieRecord { Key = $"r{i}", Vector = Vector(4, 1, i * 0.1f) }).ToList(), Cancellation);
+        await ElasticsearchTestStore.Instance.RefreshAsync(name);
+        var client = new CountingElasticsearchClient(ElasticsearchTestStore.Instance.Client);
+        using var counted = new ElasticsearchCollection<string, TieRecord>(() => client, name);
+
+        var results = await counted.SearchAsync(Vector(4, 1, 0), top: 1, new() { ScoreThreshold = 10 }, Cancellation).ToListAsync(Cancellation);
+
+        Assert.Equal(["r0"], results.Select(r => r.Record.Key));
+        Assert.Equal(1, client.Searches);
+    }
+
+    public sealed class TieRecord
+    {
+        [VectorStoreKey]
+        public string Key { get; set; } = "";
+
+        [VectorStoreVector(4, DistanceFunction = DistanceFunction.EuclideanDistance, IndexKind = IndexKind.Flat)]
+        public ReadOnlyMemory<float> Vector { get; set; }
+    }
+
     private const string MaxInnerProduct = "max_inner_product";
 
     // A vector of the dimensions whose first two values are the ones given, and the rest 0.

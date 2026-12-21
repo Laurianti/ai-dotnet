@@ -439,44 +439,116 @@ public class ElasticsearchCollection<TKey, TRecord> :
             NumCandidates = numCandidates
         };
 
-        // The float _score loses a distance close to the query: a threshold compares the value of the function computed from the
-        // vector of each hit, which the search asks for in fields. Two hits of the same _score can be in either order, so the
-        // search gets all k neighbors, orders them by the value of the function, and skips and takes from them.
-        var exactScores = options.ScoreThreshold is not null;
+        IEnumerable<(Hit<JsonObject> Hit, double? Score)> results;
+        if (options.ScoreThreshold is not { } threshold)
+        {
+            // Execute search query.
 
-        // Execute search query.
-
-        var hits = await RunOperationAsync(
-                "search",
-                () => _elasticsearchClient.SearchAsync(
-                    Name,
-                    knnQuery,
-                    null,
-                    options.IncludeVectors ? null : _vectorFields,
-                    exactScores ? [new FieldAndFormat(vectorProperty.StorageName)] : null,
-                    exactScores ? 0 : options.Skip,
-                    exactScores ? k : top,
-                    cancellationToken: cancellationToken))
-            .ConfigureAwait(false);
+            var hits = await SearchHitsAsync(knnQuery, options, fields: null, options.Skip, top, cancellationToken).ConfigureAwait(false);
+            results = hits.Select(x => (Hit: x, Score: function.Score(x.Score)));
+        }
+        else
+        {
+            results = await SearchWithThresholdAsync(knnQuery, options, top, k, threshold, function, queryVector, vectorProperty, cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         // Map to date model.
 
-        var scored = exactScores
-            ? hits.Select(x => (Hit: x, Score: (double?)function.Exact(queryVector as IReadOnlyList<float> ?? [.. queryVector], StoredVector(x, vectorProperty))))
-                .OrderBy(x => function.BestFirst(x.Score!.Value))
-            : hits.Select(x => (Hit: x, Score: function.Score(x.Score)));
-
-        // A threshold keeps the records whose value is at least it for a similarity, and at most it for a distance.
-        var mappedResults = scored
-            .Where(x => options.ScoreThreshold is not { } threshold || (x.Score is { } score && function.MeetsThreshold(score, threshold)))
-            .Skip(exactScores ? options.Skip : 0)
-            .Take(top)
+        var mappedResults = results
             .Select(x => new VectorSearchResult<TRecord>(MapFromStorageToDataModel("search", (x.Hit.Id, x.Hit.Source!), options.IncludeVectors), x.Score));
 
         foreach (var result in mappedResults)
         {
             yield return result;
         }
+    }
+
+    // The hits of a kNN search, from the record at from.
+    private Task<IReadOnlyCollection<Hit<JsonObject>>> SearchHitsAsync(
+        KnnQuery knnQuery,
+        VectorSearchOptions<TRecord> options,
+        ICollection<FieldAndFormat>? fields,
+        int from,
+        int size,
+        CancellationToken cancellationToken)
+        => RunOperationAsync(
+            "search",
+            () => _elasticsearchClient.SearchAsync(
+                Name,
+                knnQuery,
+                null,
+                options.IncludeVectors ? null : _vectorFields,
+                fields,
+                from,
+                size,
+                cancellationToken: cancellationToken));
+
+    /// <summary>
+    /// Searches with a threshold. The float _score loses a distance close to the query, so the search compares the threshold with
+    /// the value of the distance function computed from the vector of each hit, which it asks for in fields, orders the hits by
+    /// that value, and skips and takes from them. The hits of the same _score can be in any order, and Elasticsearch cuts the k
+    /// nearest neighbors anywhere among them: where the hits of the last _score of the window can still be among the results, the
+    /// records left out with that _score can be nearer, and the search asks again with twice the window. A record left out with a
+    /// lower _score is farther than every hit of the window, so it cannot come before them nor meet a threshold that they miss.
+    /// </summary>
+    private async Task<IEnumerable<(Hit<JsonObject> Hit, double? Score)>> SearchWithThresholdAsync(
+        KnnQuery knnQuery,
+        VectorSearchOptions<TRecord> options,
+        int top,
+        int k,
+        double threshold,
+        ElasticsearchDistanceFunction function,
+        ICollection<float> queryVector,
+        VectorPropertyModel vectorProperty,
+        CancellationToken cancellationToken)
+    {
+        var query = queryVector as IReadOnlyList<float> ?? [.. queryVector];
+        var needed = options.Skip + top;
+        for (var window = k; ; window = Math.Min(MaxCandidates, 2 * window))
+        {
+            knnQuery.K = window;
+            knnQuery.NumCandidates = GetNumCandidates(window, 0);
+            var hits = await SearchHitsAsync(knnQuery, options, [new FieldAndFormat(vectorProperty.StorageName)], 0, window, cancellationToken)
+                .ConfigureAwait(false);
+
+            // A threshold keeps the records whose value is at least it for a similarity, and at most it for a distance.
+            var kept = hits
+                .Select(x => (Hit: x, Score: function.Exact(query, StoredVector(x, vectorProperty))))
+                .OrderBy(x => function.BestFirst(x.Score))
+                .Where(x => function.MeetsThreshold(x.Score, threshold))
+                .ToList();
+
+            if (hits.Count < window || !LastScoreCanBeAmongResults(hits, kept, needed, threshold, function))
+            {
+                return kept.Skip(options.Skip).Take(top).Select(x => (x.Hit, (double?)x.Score));
+            }
+
+            if (window == MaxCandidates)
+            {
+                throw new InvalidOperationException(
+                    $"More than {MaxCandidates} records of '{Name}' have the same score as the last of the nearest neighbors that a search " +
+                    "with a threshold can take, so the search cannot tell which of them are the nearest.");
+            }
+        }
+    }
+
+    // Whether the hits of the last _score of a window can be among the results: the results are not all found before them, and
+    // a hit of that _score meets the threshold, or that _score itself does, as a record left out with it can.
+    private static bool LastScoreCanBeAmongResults(
+        IReadOnlyCollection<Hit<JsonObject>> hits,
+        List<(Hit<JsonObject> Hit, double Score)> kept,
+        int needed,
+        double threshold,
+        ElasticsearchDistanceFunction function)
+    {
+        var lastScore = hits.Min(x => x.Score);
+        if (kept.Count >= needed && kept[needed - 1].Hit.Score > lastScore)
+        {
+            return false;
+        }
+
+        return kept.Any(x => x.Hit.Score == lastScore) || (function.Score(lastScore) is { } score && function.MeetsThreshold(score, threshold));
     }
 
     /// <inheritdoc />
