@@ -337,6 +337,34 @@ public class ElasticsearchScoreTests(ElasticsearchFixture fixture) : IClassFixtu
         Assert.Equal(threshold > 0.9999 ? 1 : Math.Min(top, 11), results.Count);
     }
 
+    // The same with negative cosines: ten records a little shorter than a unit vector, whose dot product with the query is above
+    // their cosine, and one a little longer, the nearest by cosine, whose dot product is below it and which Elasticsearch scores
+    // last. A negative dot product is at most the cosine over the greater product of the lengths: the search widens the window
+    // and finds the longer record first.
+    [Fact]
+    public async Task A_threshold_finds_the_nearest_by_a_negative_cosine_among_vectors_that_Elasticsearch_does_not_normalize()
+    {
+        var name = fixture.TestStore.AdjustCollectionName("threshold_unit_negative");
+        var collection = fixture.TestStore.DefaultVectorStore.GetCollection<string, CosineRecord>(name);
+        await collection.EnsureCollectionDeletedAsync(Cancellation);
+        await collection.EnsureCollectionExistsAsync(Cancellation);
+        await collection.UpsertAsync(
+            Enumerable.Range(0, 10).Select(i => new CosineRecord { Key = $"short{i}", Vector = WithLength(-0.5001, 0.9991) }).ToList(), Cancellation);
+        await collection.UpsertAsync(new CosineRecord { Key = "long", Vector = WithLength(-0.5, 1.0009) }, Cancellation);
+        await ElasticsearchTestStore.Instance.RefreshAsync(name);
+
+        var results = await collection.SearchAsync(Vector(4, 1, 0), top: 1, new() { ScoreThreshold = -1 }, Cancellation).ToListAsync(Cancellation);
+
+        Assert.Equal(["long"], results.Select(r => r.Record.Key));
+
+        // A vector at the cosine from the first unit vector, with the squared length.
+        static ReadOnlyMemory<float> WithLength(double cosine, double squaredLength)
+        {
+            var length = Math.Sqrt(squaredLength);
+            return new float[] { (float)(cosine * length), (float)(Math.Sqrt(1 - (cosine * cosine)) * length), 0, 0 };
+        }
+    }
+
     public sealed class CosineRecord
     {
         [VectorStoreKey]
