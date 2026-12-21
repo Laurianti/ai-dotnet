@@ -2,7 +2,13 @@
 // Elasticsearch B.V licenses this file to you under the Apache 2.0 License.
 // See the LICENSE file in the project root for more information.
 
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+using Elastic.Clients.Elasticsearch;
+using Elastic.Clients.Elasticsearch.Serialization;
 using Elastic.Elasticsearch.VectorData.ConformanceTests.Support;
+using Elastic.Transport;
 
 using Microsoft.Extensions.VectorData;
 
@@ -40,7 +46,52 @@ public class ElasticsearchDecimalTests(ElasticsearchFixture fixture) : IClassFix
         Assert.Equal(["two_digits"], await GetKeysAsync(collection, r => Prices.Contains(r.Price)));
     }
 
+    // A decimal whose nearest double is not the double of its text: the filter sends the text the document stores.
+    [Fact]
+    public async Task Equal_compares_the_number_the_document_stores()
+    {
+        var collection = await CreateCollectionAsync(nameof(Equal_compares_the_number_the_document_stores));
+        await collection.UpsertAsync(new Record { Key = "long_scale", Name = "long_scale", Price = 1.0100000000000000000000000000m, Vector = new float[] { 0, 0, 1, 0 } }, Cancellation);
+        await ElasticsearchTestStore.Instance.RefreshAsync(collection.Name);
+
+        Assert.Equal(["long_scale"], await GetKeysAsync(collection, r => r.Price == 1.0100000000000000000000000000m));
+    }
+
+    // A converter of the source serializer that stores cents writes the value of the filter too, in an equality, in Contains and
+    // in a range.
+    [Fact]
+    public async Task A_converter_of_the_source_serializer_writes_the_value_of_the_filter()
+    {
+        var settings = new ElasticsearchClientSettings(
+            new SingleNodePool(ElasticsearchTestStore.Instance.Client.ElasticsearchClientSettings.NodePool.Nodes.First().Uri),
+            (_, clientSettings) => new DefaultSourceSerializer(clientSettings, options => options.Converters.Add(new Cents())));
+        using var store = new ElasticsearchVectorStore(new ElasticsearchClient(settings), ownsClient: true);
+        var collection = store.GetCollection<string, Record>(fixture.TestStore.AdjustCollectionName("decimal_cents"));
+        await collection.EnsureCollectionDeletedAsync(Cancellation);
+        await collection.EnsureCollectionExistsAsync(Cancellation);
+        await collection.UpsertAsync(
+        [
+            new Record { Key = "dime", Name = "dime", Price = 0.10m, Vector = new float[] { 1, 0, 0, 0 } },
+            new Record { Key = "ten", Name = "ten", Price = 10m, Vector = new float[] { 0, 1, 0, 0 } },
+        ], Cancellation);
+        await ElasticsearchTestStore.Instance.RefreshAsync(collection.Name);
+
+        Assert.Equal(["ten"], await GetKeysAsync(collection, r => r.Price == 10m));
+        Assert.Equal(["ten"], await GetKeysAsync(collection, r => TenOnly.Contains(r.Price)));
+        Assert.Equal(["ten"], await GetKeysAsync(collection, r => r.Price >= 10m));
+    }
+
     private static readonly decimal[] Prices = [8.5m];
+
+    private static readonly decimal[] TenOnly = [10m];
+
+    // Stores a decimal as its cents.
+    private sealed class Cents : JsonConverter<decimal>
+    {
+        public override decimal Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => reader.GetDecimal() / 100;
+
+        public override void Write(Utf8JsonWriter writer, decimal value, JsonSerializerOptions options) => writer.WriteNumberValue(value * 100);
+    }
 
     private async Task<VectorStoreCollection<string, Record>> CreateCollectionAsync(string name)
     {

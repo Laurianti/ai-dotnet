@@ -479,17 +479,14 @@ internal sealed class ElasticsearchFilterTranslator :
 
     /// <summary>
     /// Gets the value to compare a field with. A <c>DateOnly</c>, a <c>TimeOnly</c> or a <see cref="Guid" /> is compared with the
-    /// text the source serializer stores it as, and a <see cref="decimal" /> with its number.
+    /// text the source serializer stores it as. A <see cref="decimal" /> is compared with the number the source serializer writes
+    /// for it, as its text: the double field parses it as it parses the document, so a converter of the source serializer writes
+    /// the value of the filter too, and a decimal whose double differs from the double of its text, as 1.0100000000000000000000000000,
+    /// compares equal to the stored one.
     /// </summary>
     private FieldValue ToFieldValue(object? value)
     {
-        // A decimal is a double field, which compares the number.
-        if (value is decimal number)
-        {
-            return FieldValue.Double((double)number);
-        }
-
-        var serializeAsText = value is Guid;
+        var serializeAsText = value is Guid or decimal;
 #if NET
         serializeAsText |= value is DateOnly or TimeOnly;
 #endif
