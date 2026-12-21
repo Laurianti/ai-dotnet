@@ -426,6 +426,7 @@ public class ElasticsearchCollection<TKey, TRecord> :
         // A distance function Elasticsearch has no similarity for is an error of the model, which throws before any request.
         // The value of the distance function comes from the similarity the connector creates the index with for it.
         var function = ElasticsearchDistanceFunction.Get(vectorProperty);
+        ThrowIfThresholdHasNoBound(options.ScoreThreshold, function, vectorProperty);
 
         var queryVector = await searchVector(cancellationToken).ConfigureAwait(false);
 
@@ -487,10 +488,10 @@ public class ElasticsearchCollection<TKey, TRecord> :
     /// <summary>
     /// Searches with a threshold. The float _score loses a distance close to the query, so the search compares the threshold with
     /// the value of the distance function computed from the vector of each hit, which it asks for in fields, orders the hits by
-    /// that value, and skips and takes from them. The hits of the same _score can be in any order, and Elasticsearch cuts the k
-    /// nearest neighbors anywhere among them: where the hits of the last _score of the window can still be among the results, the
-    /// records left out with that _score can be nearer, and the search asks again with twice the window. A record left out with a
-    /// lower _score is farther than every hit of the window, so it cannot come before them nor meet a threshold that they miss.
+    /// that value, and skips and takes from them. A record that Elasticsearch leaves out of the window has a _score at most the
+    /// last one of the window, and its value can be up to the error of the float similarity better than that _score says, so it can
+    /// be nearer than hits of the window: where such a record can still be among the results, the search asks again with twice
+    /// the window, up to the limit of Elasticsearch, where it throws.
     /// </summary>
     private async Task<IEnumerable<(Hit<JsonObject> Hit, double? Score)>> SearchWithThresholdAsync(
         KnnQuery knnQuery,
@@ -506,8 +507,8 @@ public class ElasticsearchCollection<TKey, TRecord> :
         var query = queryVector as IReadOnlyList<float> ?? [.. queryVector];
         var needed = options.Skip + top;
 
-        // One neighbor more than the records the caller skips and takes, so that without records of the same _score the last _score
-        // of the window comes after the results, and one request finds them.
+        // At least one neighbor more than the records the caller skips and takes, so that the last _score of the window can come
+        // after the results, and one request finds them.
         for (var window = Math.Min(MaxCandidates, Math.Max(k, needed + 1)); ; window = Math.Min(MaxCandidates, 2 * window))
         {
             knnQuery.K = window;
@@ -522,45 +523,52 @@ public class ElasticsearchCollection<TKey, TRecord> :
                 .Where(x => function.MeetsThreshold(x.Score, threshold))
                 .ToList();
 
-            if (hits.Count < window || !LastScoreCanBeAmongResults(hits, kept, needed, threshold, function))
+            if (hits.Count < window || !LeftOutCanBeAmongResults(hits, kept, needed, threshold, function, vectorProperty.Dimensions))
             {
                 return kept.Skip(options.Skip).Take(top).Select(x => (x.Hit, (double?)x.Score));
             }
 
-            // At the limit of Elasticsearch the search cannot ask for more. Records of the same _score at the end of the window can
-            // leave out a nearer one: the search throws. Without them, it returns the window, as Elasticsearch finds it.
             if (window == MaxCandidates)
             {
-                var lastScore = hits.Min(x => x.Score);
-                if (hits.Count(x => x.Score == lastScore) > 1)
-                {
-                    throw new InvalidOperationException(
-                        $"The last of the {MaxCandidates} nearest neighbors that a search of '{Name}' with a threshold can take shares its " +
-                        "score with other records, and a record left out with that score can be nearer: the search cannot tell which " +
-                        "records are the nearest. A lower top or Skip leaves room to tell them.");
-                }
-
-                return kept.Skip(options.Skip).Take(top).Select(x => (x.Hit, (double?)x.Score));
+                throw new InvalidOperationException(
+                    $"A record that the {MaxCandidates} nearest neighbors of a search of '{Name}' with a threshold leave out can be among " +
+                    "the results, within the precision of the float score of Elasticsearch, and the search cannot ask for more neighbors. " +
+                    "A lower top or Skip, or a stricter threshold, leaves room to tell the results.");
             }
         }
     }
 
-    // Whether the hits of the last _score of a window can be among the results: the results are not all found before them, and
-    // a hit of that _score meets the threshold, or that _score itself does, as a record left out with it can.
-    private static bool LastScoreCanBeAmongResults(
+    // A threshold needs a bound on the error of the float similarity, which max_inner_product does not give: its error grows with
+    // the length of the vectors the search has not read. The search throws before any request, rather than miss a record.
+    private static void ThrowIfThresholdHasNoBound(double? scoreThreshold, ElasticsearchDistanceFunction function, VectorPropertyModel vectorProperty)
+    {
+        if (scoreThreshold is not null && function.BestValueAtMost(1, vectorProperty.Dimensions) is null)
+        {
+            throw new NotSupportedException(
+                $"SearchAsync does not support ScoreThreshold with the distance function '{vectorProperty.DistanceFunction}' of " +
+                $"'{vectorProperty.ModelName}': Elasticsearch computes its similarity with max_inner_product in float, whose error grows " +
+                "with the length of the vectors, so the search cannot tell which records meet the threshold. CosineSimilarity, " +
+                "CosineDistance, EuclideanDistance and EuclideanSquaredDistance support ScoreThreshold.");
+        }
+    }
+
+    // Whether a record left out of the window can be among the results: the best value it can have meets the threshold, and the
+    // results are not all found with a better value.
+    private static bool LeftOutCanBeAmongResults(
         IReadOnlyCollection<Hit<JsonObject>> hits,
         List<(Hit<JsonObject> Hit, double Score)> kept,
         int needed,
         double threshold,
-        ElasticsearchDistanceFunction function)
+        ElasticsearchDistanceFunction function,
+        int dimensions)
     {
-        var lastScore = hits.Min(x => x.Score);
-        if (kept.Count >= needed && kept[needed - 1].Hit.Score > lastScore)
+        if (hits.Min(x => x.Score) is not { } lastScore || function.BestValueAtMost(lastScore, dimensions) is not { } best)
         {
-            return false;
+            return true;
         }
 
-        return kept.Any(x => x.Hit.Score == lastScore) || (function.Score(lastScore) is { } score && function.MeetsThreshold(score, threshold));
+        return function.MeetsThreshold(best, threshold)
+            && (kept.Count < needed || function.BestFirst(kept[needed - 1].Score) >= function.BestFirst(best));
     }
 
     /// <inheritdoc />

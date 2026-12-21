@@ -127,6 +127,36 @@ internal sealed class ElasticsearchDistanceFunction
     }
 
     /// <summary>
+    /// Gets the best value of the function that a record can have whose <c>_score</c> is at most the given one, or
+    /// <see langword="null" /> where the precision of the <c>_score</c> gives no bound. Elasticsearch computes the similarity of
+    /// an index of floats as a sum of products in float over the dimensions, which can be off by up to about the dimensions times
+    /// 2^-24 of the sum of the absolute values of its terms, and then the <c>_score</c> from it in float. For l2_norm the terms are
+    /// squares, so the error is relative to the distance; for cosine the vectors have unit length, so it is at most about the
+    /// dimensions times 2^-24. For max_inner_product it grows with the length of the vector of the record, which the search does
+    /// not know for a record it has not got.
+    /// </summary>
+    /// <param name="score">The <c>_score</c>.</param>
+    /// <param name="dimensions">The dimensions of the vector property.</param>
+    /// <returns>The best value of the function, or <see langword="null" /> if there is no bound.</returns>
+    public double? BestValueAtMost(double score, int dimensions)
+    {
+        const double unit = 1d / (1 << 24);
+        var terms = dimensions + 3;
+        var sumError = terms * unit / (1 - (terms * unit));
+
+        // The _score takes a few float operations after the sum, each off by at most one unit.
+        var upper = score * (1 + (4 * unit));
+        double? value = Similarity switch
+        {
+            DenseVectorSimilarity.L2Norm => upper >= 1 ? 0 : ((1 / upper) - 1) / (1 + sumError),
+            DenseVectorSimilarity.Cosine or DenseVectorSimilarity.DotProduct => Math.Min(1, (2 * upper) - 1 + sumError + (4 * unit)),
+            _ => null
+        };
+
+        return value is { } v ? _fromSimilarityValue(v) : null;
+    }
+
+    /// <summary>
     /// Sorts values of the function from the best: the lowest for a distance, and the highest for a similarity.
     /// </summary>
     /// <param name="value">The value of the function.</param>

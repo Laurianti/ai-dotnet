@@ -85,13 +85,18 @@ characteristics.
 | IsFullTextIndexed supported?          | Yes                                                                                                                                                                                                              |
 | StorageName supported?                | Only in the definition of a dynamic collection. A typed record uses `JsonSerializerOptions` and `JsonPropertyNameAttribute` instead. [See here for more info.](#data-mapping)                                    |
 | HybridSearch supported?               | Yes                                                                                                                                                                                                              |
-| ScoreThreshold supported?             | In `SearchAsync`. `HybridSearchAsync` scores with reciprocal rank fusion and throws `NotSupportedException`.                                                                                                       |
+| ScoreThreshold supported?             | In `SearchAsync`, with the cosine and Euclidean distance functions. The dot product functions and `HybridSearchAsync`, which scores with reciprocal rank fusion, throw `NotSupportedException`.                  |
 
 The score of `SearchAsync` comes from the Elasticsearch `_score`, a float, which loses the distances close to the query:
 against Elasticsearch 8.19, an `EuclideanDistance` below about 0.0002, a `EuclideanSquaredDistance` or a
 `CosineDistance` below about 0.0000001 comes back as 0, and a similarity that close to 1 as 1. With `ScoreThreshold`,
 the search gets the vector of every hit, compares the threshold with the value of the distance function computed from
-it, and returns that value as the score.
+it, and returns that value as the score. Elasticsearch computes the similarity in float, with an error that grows with the
+dimensions, so its order of the nearest neighbors can differ from the order of these values: where a record that the
+neighbors leave out can be among the results within that error, the search asks again with twice the neighbors, up to
+10,000, and throws `InvalidOperationException` past them. For the dot product functions the error grows with the length of
+the vectors, which the search does not know for the records it has not read, so `ScoreThreshold` throws
+`NotSupportedException` with them.
 
 `HybridSearchAsync` ranks the first 100 results with reciprocal rank fusion, the same window on every page, so that the
 pages hold each result once: `top` + `Skip` above 100 throws `ArgumentOutOfRangeException`.

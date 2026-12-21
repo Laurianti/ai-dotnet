@@ -11,9 +11,9 @@ using Elastic.Clients.Elasticsearch.QueryDsl;
 
 namespace Elastic.Elasticsearch.VectorData.ConformanceTests.Support;
 
-// Answers a search with the hits that a function writes for the size the search asks for, without a request to Elasticsearch:
-// each hit has an _id, a _score and the vector in fields, as a search with a threshold asks for it.
-internal sealed class SyntheticSearchClient(ElasticsearchClient client, string vectorField, Func<int, (string Id, double Score, float[] Vector)> hit)
+// Answers a search with the hits that a function writes for the size the search asks for, up to a count of records, without a
+// request to Elasticsearch: each hit has an _id, a _score and the vector in fields, as a search with a threshold asks for it.
+internal sealed class SyntheticSearchClient(ElasticsearchClient client, string vectorField, Func<int, (string Id, double Score, float[] Vector)> hit, int count = int.MaxValue)
     : MockableElasticsearchClient(client)
 {
     private int _searches;
@@ -25,7 +25,7 @@ internal sealed class SyntheticSearchClient(ElasticsearchClient client, string v
     {
         Interlocked.Increment(ref _searches);
         var hits = new JsonArray();
-        for (var i = from ?? 0; i < (from ?? 0) + (size ?? 10); i++)
+        for (var i = from ?? 0; i < Math.Min(count, (from ?? 0) + (size ?? 10)); i++)
         {
             var (id, score, vector) = hit(i);
             hits.Add(new JsonObject

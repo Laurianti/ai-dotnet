@@ -23,7 +23,7 @@ public class ElasticsearchScoreTests(ElasticsearchFixture fixture) : IClassFixtu
     private static ElasticsearchClient Client => ElasticsearchTestStore.Instance.Client;
 
     // Every distance function on an index the connector creates: the value of the function, and a threshold that keeps the record
-    // on the better side of it.
+    // on the better side of it. The functions of max_inner_product throw for a threshold, before any request.
     [Theory]
     [InlineData(DistanceFunction.CosineSimilarity, 1d, 0.6d, 0.8d)]
     [InlineData(DistanceFunction.CosineDistance, 0d, 0.4d, 0.2d)]
@@ -37,11 +37,20 @@ public class ElasticsearchScoreTests(ElasticsearchFixture fixture) : IClassFixtu
         var collection = await CreateCollectionAsync($"function_{distanceFunction}", distanceFunction, IndexKind.Flat, dimensions: 4);
 
         var results = await collection.SearchAsync(Vector(4, 1, 0), top: 2, cancellationToken: Cancellation).ToListAsync(Cancellation);
-        var kept = await collection.SearchAsync(Vector(4, 1, 0), top: 2, new() { ScoreThreshold = threshold }, Cancellation).ToListAsync(Cancellation);
+        Task<List<VectorSearchResult<Dictionary<string, object?>>>> SearchWithThresholdAsync()
+            => collection.SearchAsync(Vector(4, 1, 0), top: 2, new() { ScoreThreshold = threshold }, Cancellation).ToListAsync(Cancellation).AsTask();
 
         Assert.Equal(["same", "other"], results.Select(r => r.Record["Key"]));
         Assert.Equal([same, other], results.Select(r => Math.Round(r.Score!.Value, 2)));
-        Assert.Equal(["same"], kept.Select(r => r.Record["Key"]));
+        if (distanceFunction is DistanceFunction.DotProductSimilarity or DistanceFunction.NegativeDotProductSimilarity or MaxInnerProduct)
+        {
+            var exception = await Assert.ThrowsAsync<NotSupportedException>(SearchWithThresholdAsync);
+            Assert.Contains("max_inner_product", exception.Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(["same"], (await SearchWithThresholdAsync()).Select(r => r.Record["Key"]));
+        }
     }
 
     // The index kinds that quantize the vectors: the read takes the similarity whatever the index options, and the scores are
@@ -229,12 +238,13 @@ public class ElasticsearchScoreTests(ElasticsearchFixture fixture) : IClassFixtu
         Assert.Equal(2, client.Searches);
     }
 
-    // At the limit of 10,000 neighbors, with hits that a client writes without Elasticsearch: without records of the same score at
-    // the end of the window the search returns it, and with them it throws, since a record left out with that score can be nearer.
+    // At the limit of 10,000 neighbors, with hits that a client writes without Elasticsearch: where the window tells the results
+    // apart from the records it leaves out the search returns them, and where a record left out can be among them, as with records
+    // of the same score at the end of the window, it throws.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task A_threshold_at_the_limit_throws_only_for_records_of_the_same_score(bool sameScore)
+    public async Task A_threshold_at_the_limit_throws_only_where_a_record_left_out_can_be_among_the_results(bool sameScore)
     {
         var client = new SyntheticSearchClient(ElasticsearchTestStore.Instance.Client, "vector", i => sameScore
             ? ($"r{i}", 1d, new float[] { 1, 0.0001f, 0, 0 })
@@ -242,19 +252,74 @@ public class ElasticsearchScoreTests(ElasticsearchFixture fixture) : IClassFixtu
         using var collection = new ElasticsearchCollection<string, TieRecord>(() => client, "threshold_limit");
 
         Task<List<VectorSearchResult<TieRecord>>> SearchAsync()
-            => collection.SearchAsync(Vector(4, 1, 0), top: 10_000, new() { ScoreThreshold = 100 }, Cancellation).ToListAsync(Cancellation).AsTask();
+            => collection.SearchAsync(Vector(4, 1, 0), top: sameScore ? 10_000 : 9_990, new() { ScoreThreshold = 100 }, Cancellation).ToListAsync(Cancellation).AsTask();
 
         if (sameScore)
         {
             var exception = await Assert.ThrowsAsync<InvalidOperationException>(SearchAsync);
-            Assert.Contains("shares its score", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("within the precision of the float score", exception.Message, StringComparison.Ordinal);
         }
         else
         {
-            Assert.Equal(Enumerable.Range(0, 10_000).Select(i => $"r{i}"), (await SearchAsync()).Select(r => r.Record.Key));
+            Assert.Equal(Enumerable.Range(0, 9_990).Select(i => $"r{i}"), (await SearchAsync()).Select(r => r.Record.Key));
         }
 
         Assert.Equal(1, client.Searches);
+    }
+
+    // Records whose float score rounds to a value that misses the threshold, while one of them meets it: the search widens the
+    // window, since a record left out with that score can be as near as the greatest score that rounds to it.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(9)]
+    [InlineData(10)]
+    [InlineData(11)]
+    public async Task A_threshold_widens_the_window_where_the_rounded_score_misses_it(int top)
+    {
+        var name = fixture.TestStore.AdjustCollectionName($"threshold_rounded_{top}");
+        var collection = fixture.TestStore.DefaultVectorStore.GetCollection<string, TieRecord>(name);
+        await collection.EnsureCollectionDeletedAsync(Cancellation);
+        await collection.EnsureCollectionExistsAsync(Cancellation);
+        await collection.UpsertAsync(Enumerable.Range(0, 10).Select(i => new TieRecord { Key = $"far{i}", Vector = Vector(4, 1, 0.0003f) }).ToList(), Cancellation);
+        await ElasticsearchTestStore.Instance.RefreshAsync(name);
+        await collection.UpsertAsync(new TieRecord { Key = "near", Vector = Vector(4, 1, 0.00025f) }, Cancellation);
+        await ElasticsearchTestStore.Instance.RefreshAsync(name);
+
+        var results = await collection.SearchAsync(Vector(4, 1, 0), top, new() { ScoreThreshold = 0.00026 }, Cancellation).ToListAsync(Cancellation);
+
+        Assert.Equal(["near"], results.Select(r => r.Record.Key));
+    }
+
+    // With hits that a client writes without Elasticsearch, twenty records whose _score falls a little at each. Within the error of
+    // the float similarity, the sixteenth is the nearest by the exact cosine although Elasticsearch scores it below the window:
+    // the search widens the window from 10 to 20 and to 40 neighbors, as all twenty are within the error, and returns it first.
+    // With _score values far apart, which follow the cosine, the first request finds the result.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_threshold_widens_the_window_only_for_a_record_left_out_within_the_error_of_the_score(bool withinError)
+    {
+        var client = new SyntheticSearchClient(ElasticsearchTestStore.Instance.Client, "vector", i =>
+        {
+            var cosine = withinError ? (i == 15 ? 0.9800001 : 0.98) : 0.98 - (i * 2e-3);
+            var score = withinError ? 0.99 - (i * 1e-8) : (1 + cosine) / 2;
+            return ($"r{i}", score, new float[] { (float)cosine, (float)Math.Sqrt(1 - (cosine * cosine)), 0, 0 });
+        }, count: 20);
+        using var collection = new ElasticsearchCollection<string, CosineRecord>(() => client, "threshold_error");
+
+        var first = await collection.SearchAsync(Vector(4, 1, 0), top: 1, new() { ScoreThreshold = -1 }, Cancellation).SingleAsync(Cancellation);
+
+        Assert.Equal(withinError ? "r15" : "r0", first.Record.Key);
+        Assert.Equal(withinError ? 3 : 1, client.Searches);
+    }
+
+    public sealed class CosineRecord
+    {
+        [VectorStoreKey]
+        public string Key { get; set; } = "";
+
+        [VectorStoreVector(4, DistanceFunction = DistanceFunction.CosineSimilarity, IndexKind = IndexKind.Flat)]
+        public ReadOnlyMemory<float> Vector { get; set; }
     }
 
     public sealed class TieRecord
